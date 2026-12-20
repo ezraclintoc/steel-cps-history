@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import render
+import screenshots
 import sources
 import tui
 from common import EXAMPLE_DIR, RESULTS_FILE, load_results, log, save_results
@@ -165,6 +166,11 @@ def cmd_render(args) -> None:
         sys.exit("Nothing measured yet.")
     if args.example:
         render.render(key, EXAMPLE_DIR, screenshots=True)
+        size = int(dict(part.split("=", 1) for part in key.split(","))["size"])
+        cal = screenshots.example_calibration(results.get("releases", []), results["runs"].get(key, {}), size)
+        if cal is not None:
+            commits = {scope: sources.pr_commits(scope) for scope in sources.PR_SCOPES}
+            screenshots.tui_screenshot(EXAMPLE_DIR / "tui.png", sources.releases(), commits, cal)
     else:
         render.render(key, screenshots=args.screenshots)
 
@@ -184,8 +190,8 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=900, help="seconds before a run is abandoned")
     parser.add_argument("--tmpfs", default="/dev/shm", help="directory for throwaway worlds")
     parser.add_argument("--allow-battery", action="store_true")
-    parser.add_argument("--screenshots", action="store_true", help="render: also write light/dark PNGs (needs Chrome)")
-    parser.add_argument("--example", action="store_true", help="render: write example/ (page + screenshots) for the README")
+    parser.add_argument("--screenshots", action="store_true", help="render: also write site/screenshot.png (needs Chrome)")
+    parser.add_argument("--example", action="store_true", help="render: write example/ (page, page and TUI screenshots) for the README")
     args = parser.parse_args()
     if args.cmd == "run" and args.points is not None and args.size is None and args.budget is None:
         parser.error("--points needs --size or --budget")

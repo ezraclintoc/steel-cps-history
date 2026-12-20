@@ -1,0 +1,165 @@
+"""PNG screenshots for the README: the rendered page and the interactive TUI.
+
+Both go through headless Chrome/Chromium. The TUI is captured by running its real
+drawing code against an in-memory screen, then painting that screen as HTML with the
+xterm-256 colors the TUI picks, so the image matches what a 256-color terminal shows.
+"""
+
+from __future__ import annotations
+
+import curses
+import html
+import shutil
+import subprocess
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+import tui
+from common import log
+from runner import Anchor, Calibration
+from sources import Point
+
+CHROMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+SCALE = 2  # device pixels per CSS pixel, for sharp README images
+# Tiles, the time chart and the per-release bars.
+PAGE_WIDTH, PAGE_HEIGHT = 1100, 1215
+TERMINAL_COLS = 112
+TERMINAL_BG = "#101418"
+TERMINAL_FG = "#d7dde3"
+# Stand-in attribute bits, above every real curses attribute.
+_ACCENT, _FOCUS, _AMBER, _DIM = 1 << 40, 1 << 41, 1 << 42, 1 << 43
+
+
+def _chrome() -> str:
+    chrome = next((c for c in CHROMES if shutil.which(c)), None)
+    if chrome is None:
+        raise RuntimeError(f"screenshots need one of: {', '.join(CHROMES)}")
+    return chrome
+
+
+def _capture(url: str, out: Path, width: int, height: int, dark: bool = True, transparent: bool = False) -> None:
+    scheme = "0" if dark else "1"  # Blink: 0 = dark, 1 = light
+    extra = ["--default-background-color=00000000"] if transparent else []
+    subprocess.run(
+        [_chrome(), "--headless=new", "--disable-gpu", "--hide-scrollbars", *extra,
+         f"--blink-settings=preferredColorScheme={scheme}", f"--window-size={width},{height}",
+         f"--force-device-scale-factor={SCALE}", f"--screenshot={out}", url],
+        check=True, capture_output=True,
+    )
+    log(f"wrote {out}")
+
+
+def page_screenshot(page: Path, out: Path) -> None:
+    """Dark-mode screenshot of the top of the page; `?shot` hides the theme button."""
+    _capture(page.resolve().as_uri() + "?shot", out, PAGE_WIDTH, PAGE_HEIGHT)
+
+
+def _xterm_hex(index: int) -> str:
+    if index >= 232:
+        v = 8 + 10 * (index - 232)
+        return f"#{v:02x}{v:02x}{v:02x}"
+    levels = [0, 95, 135, 175, 215, 255]
+    i = index - 16
+    return "#" + "".join(f"{levels[c]:02x}" for c in (i // 36, i // 6 % 6, i % 6))
+
+
+class _Screen:
+    """Just enough of a curses window to record what the TUI draws."""
+
+    def __init__(self, keys: list[int], rows: int):
+        self.keys, self.rows, self.frames = list(keys), rows, []
+        self.erase()
+
+    def erase(self):
+        self.grid = [[(" ", 0)] * TERMINAL_COLS for _ in range(self.rows)]
+
+    def getmaxyx(self):
+        return self.rows, TERMINAL_COLS
+
+    def addnstr(self, y, x, text, n, attr=0):
+        for i, ch in enumerate(text[:n]):
+            if x + i < TERMINAL_COLS:
+                self.grid[y][x + i] = (ch, attr)
+
+    def refresh(self):
+        self.frames.append([row[:] for row in self.grid])
+
+    def getch(self):
+        return self.keys.pop(0)
+
+
+def _frame_html(grid) -> str:
+    x = lambda hex_color: _xterm_hex(tui.Theme._xterm256(hex_color))
+    styles = {
+        _ACCENT: f"color:{x(tui.Theme.TEAL)}",
+        _FOCUS: f"background:{x(tui.Theme.TEAL_BG)};color:{x(tui.Theme.BUTTON_TEXT)}",
+        _AMBER: f"color:{x(tui.Theme.AMBER)}",
+        _DIM: f"color:{x(tui.Theme.MUTED)}",
+        curses.A_BOLD: "font-weight:700",
+    }
+    lines = []
+    for row in grid:
+        line = ""
+        for ch, attr in row:
+            css = ";".join(v for bit, v in styles.items() if attr & bit)
+            line += f'<span style="{css}">{html.escape(ch)}</span>' if css else html.escape(ch)
+        lines.append(line.rstrip())
+    return "\n".join(lines)
+
+
+def tui_screenshot(out: Path, releases: list[Point], commits: dict[str, list[Point]], cal: Calibration) -> None:
+    """Both setup screens, stacked in one terminal-window image."""
+    saved = (curses.curs_set, tui.Theme.init, tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim)
+    curses.curs_set = lambda *_: None
+    tui.Theme.init = classmethod(lambda cls: None)
+    tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim = _ACCENT | curses.A_BOLD, _FOCUS | curses.A_BOLD, _AMBER, _DIM
+    try:
+        # 7 releases, PRs set to "claimed", focus back on the first row.
+        keys = [curses.KEY_RIGHT, curses.KEY_RIGHT, curses.KEY_DOWN, curses.KEY_DOWN, curses.KEY_RIGHT,
+                curses.KEY_UP, curses.KEY_UP, 10]
+        points = _Screen(keys, rows=22)
+        choice = tui._points_screen(points, releases, commits)
+        chosen = tui.pick_evenly(releases, choice.count)
+        size = _Screen([10], rows=14)
+        tui._size_screen(size, cal, chosen, choice.runs, 0)
+    finally:
+        (curses.curs_set, tui.Theme.init, tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim) = saved
+
+    window = lambda title, grid: (
+        f'<div class="win"><div class="bar"><i></i><i></i><i></i><span>{title}</span></div>'
+        f"<pre>{_frame_html(grid)}</pre></div>"
+    )
+    page = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+body {{ margin: 0; padding: 18px; background: transparent; }}
+.stack {{ display: inline-grid; gap: 16px; }}
+body, pre {{ font: 14px/1.3 "DejaVu Sans Mono", "JetBrains Mono", monospace; }}
+.win {{ background: {TERMINAL_BG}; color: {TERMINAL_FG}; border-radius: 10px; overflow: hidden;
+        box-shadow: 0 6px 24px rgba(0,0,0,.35); }}
+.bar {{ background: #1c2228; padding: 8px 12px; display: flex; gap: 7px; align-items: center; color: #8b949e; font-size: 12px; }}
+.bar i {{ width: 11px; height: 11px; border-radius: 50%; background: #3a424b; display: inline-block; }}
+.bar span {{ margin-left: 8px; }}
+pre {{ margin: 0; padding: 4px 14px 10px; }}
+</style></head><body>
+<div class="stack">
+{window("python3 cps_history.py", points.frames[-1])}
+{window("python3 cps_history.py · after calibration", size.frames[-1])}
+</div>
+</body></html>"""
+    with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False) as tmp:
+        tmp.write(page)
+    try:
+        # Two windows of 22 + 14 rows at ~18px, plus title bars, gaps and padding.
+        _capture(Path(tmp.name).as_uri(), out, 980, 790, transparent=True)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def example_calibration(releases: list[dict], bucket: dict, size: int) -> Calibration | None:
+    """Anchors from the measured first/latest release at `size`, standing in for a calibration run."""
+    measured = [r for r in releases if bucket.get(r["id"])]
+    if not measured:
+        return None
+    to_anchor = lambda r: Anchor(datetime.fromisoformat(r["date"]).timestamp(),
+                                 sorted(x["cps"] for x in bucket[r["id"]])[len(bucket[r["id"]]) // 2], 1.0)
+    return Calibration(size=size, anchors=[to_anchor(measured[0]), to_anchor(measured[-1])])

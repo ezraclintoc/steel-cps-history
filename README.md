@@ -4,14 +4,15 @@ Benchmarks [SteelMC](https://github.com/Steel-Foundation/SteelMC) worldgen chunk
 from the first release after block-for-block vanilla terrain parity (#183, 2026-05-20) to the
 latest release, and renders the results as a self-contained web page.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="example/screenshot-dark.png">
-  <img alt="Chart of SteelMC worldgen chunks per second rising from 394 at v0.10.0 to 978 at v0.17.3, with per-release changes below" src="example/screenshot-light.png">
-</picture>
+![The generated page: SteelMC worldgen chunks per second rising from 394 at v0.10.0 to 978 at v0.17.3, with the change between releases below](example/screenshot.png)
 
-Example: 13 releases at 51×51 on an i5-12500H. The full interactive page, with hover
-details and tables, is [example/index.html](example/index.html); download it and open it in a
-browser (it has no external dependencies).
+The generated page, from an example run of 13 releases at 51×51 on an i5-12500H. The full
+page, with hover details and tables, is [example/index.html](example/index.html) (download it
+and open it in a browser; it has no external dependencies).
+
+![The interactive setup in a terminal: choosing data points along a release timeline, then a region size](example/tui.png)
+
+The interactive setup: pick how many releases to measure, then a region size or time budget.
 
 ## Usage
 
@@ -21,7 +22,7 @@ Requires Linux on x86_64, Python 3.10+ and git. Rust/cargo is only needed for pe
 python3 cps_history.py          # interactive setup, then benchmark + render
 python3 cps_history.py list     # releases, PR commits, cache state
 python3 cps_history.py render   # rebuild site/index.html from results.json
-python3 cps_history.py render --example   # refresh example/ and the README screenshots
+python3 cps_history.py render --example   # refresh example/ and both README images
 ```
 
 The interactive flow:
@@ -36,7 +37,7 @@ The interactive flow:
 
 Non-interactive: `--points 5 --runs 2 --size 51`, or `--points 21 --budget 30 --prs claimed`.
 
-Your results go to `results.json` and `site/index.html`, both gitignored. Screenshots
+Your results go to `results.json` and `site/index.html`, both gitignored. Images
 (`--screenshots`, `--example`) need Chrome or Chromium.
 
 ## How it measures

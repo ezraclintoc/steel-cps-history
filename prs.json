@@ -1,0 +1,29 @@
+{
+  "parity": {
+    "commit": "28975ac2e",
+    "pr": 183,
+    "date": "2026-05-20",
+    "note": "First block-for-block terrain parity (steelmc.dev/blog/announcement). PREGEN_SIZE only exists from 2026-06-16 (d5c851214), so the first benchmarkable point is the parent of #170."
+  },
+  "prs": [
+    { "number": 170, "merge": "7037effdb", "title": "General Performance Improvements for world gen", "reported_pct": null, "reported": "build_surface ~8% faster (no CPS figure)" },
+    { "number": 197, "merge": "11d6039a2", "title": "refactor around noise and micro optimise", "reported_pct": null, "reported": "no measurement" },
+    { "number": 237, "merge": "739bf7d6f", "title": "multiple micro optimisation", "reported_pct": 7.3, "reported": "1542 -> 1654 CPS (mean of 3, PREGEN_SIZE=301, i7-14700KF)" },
+    { "number": 478, "merge": "1e98e29df", "title": "perf(worldgen): cache parsed vanilla structure templates", "reported_pct": null, "reported": "allocation reduction only" },
+    { "number": 594, "merge": "f8c27694c", "title": "Reduce allocations by 55% on world gen", "reported_pct": null, "reported": "-55.7% allocations, speedup not significant" },
+    { "number": 479, "merge": "f5772db90", "title": "perf(worldgen): sparse per-chunk cache for ore bulk section access", "reported_pct": 7.1, "reported": "-6.6% pregen time (median of 30, PREGEN_SIZE=65)" },
+    { "number": 485, "merge": "595143f02", "title": "perf(worldgen): reuse trilerp y/x-stage partials across z columns", "reported_pct": 1.3, "reported": "443-445 -> 450 CPS" },
+    { "number": 481, "merge": "b764c5e82", "title": "perf(light): lease propagation queues from a thread-local pool", "reported_pct": null, "reported": "-7.4% allocated bytes" },
+    { "number": 624, "merge": "5b9fe9e21", "title": "reduce allocs by 30%", "reported_pct": null, "reported": "-30% allocations" },
+    { "number": 482, "merge": "cb748081c", "title": "perf(chunk-saver): pack section palettes without per-block linear scans", "reported_pct": null, "reported": "-6.6% allocated bytes" },
+    { "number": 691, "merge": "da3fb73fc", "title": "26.3 (Minecraft version bump, includes #656 26.3 worldgen)", "milestone": true, "reported_pct": null, "reported": "version bump: the worldgen workload itself changes" },
+    { "number": 725, "merge": "1a4d21c3f", "title": "Perf/block state properties", "reported_pct": null, "reported": "microbenchmarks only" },
+    { "number": 823, "merge": "2ee5811fc", "title": "perf: ~29% faster chunk generation", "reported_pct": 29.0, "reported": "~29% faster (title)" },
+    { "number": 942, "merge": "2cab54ade", "title": "perf(build): speed up release and benchmark compilation", "reported_pct": null, "reported": "release profile: fat -> thin LTO, worldgen benches within +/-1%" },
+    { "number": 946, "merge": "40c5355cb", "title": "perf(registry): store constant block light properties directly", "reported_pct": 0.9, "reported": "+0.9% CPS" },
+    { "number": 947, "merge": "4e5cb4579", "title": "Perf/worldgen end island grid", "reported_pct": null, "reported": "+1-4% CPS in the End (benchmark here is Overworld)" },
+    { "number": 969, "merge": "b9a4ab600", "title": "Pregen optimizations (rasberry pi focus)", "reported_pct": 7.1, "reported": "~2240 -> 2400 CPS on PC, 75 -> 93 on Raspberry Pi 4 (PREGEN_SIZE=301)" },
+    { "number": 971, "merge": "09f2f713a", "title": "worldgen small improvement", "reported_pct": 0.9, "reported": "+1.12% / +0.60% on two seeds" },
+    { "number": 985, "merge": "56fb6ba94", "title": "around 1,6% improvement in cps", "reported_pct": 1.6, "reported": "641.7 -> 652.2 CPS (two seeds)" }
+  ]
+}

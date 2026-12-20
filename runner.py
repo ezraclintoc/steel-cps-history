@@ -1,0 +1,152 @@
+"""Run one pregen benchmark, and estimate how long a plan will take."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from sources import Point
+
+# Same seed and window as https://steelmc.dev/reference/benchmarks/
+DEFAULT_SEED = "8500081009970950196"
+DEFAULT_WINDOW = 64
+BENCH_PORT = 25599  # avoid clashing with a dev server on 25565
+CALIBRATION_SIZE = 33
+
+# Measured on an i5-12500H: chunks/s holds steady up to about 101x101 and falls by
+# ~20-30% beyond it (more than one pregen window, more resident chunks).
+STEADY_MAX_SIZE = 101
+LARGE_SIZE_PENALTY = 1.3
+LARGE_SIZE_RAMP = 50  # sizes over which the penalty phases in
+MAX_COOLDOWN_SECS = 10.0
+
+START_RE = re.compile(r"Preparing spawn area: (\d+) chunks")
+DONE_RE = re.compile(r"Spawn area prepared: (\d+) chunks in ([\d.]+)s \(([\d.]+) chunks/s\)")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+@dataclass
+class Settings:
+    size: int
+    window: int = DEFAULT_WINDOW
+    seed: str = DEFAULT_SEED
+    world: str | None = None
+
+    @property
+    def key(self) -> str:
+        return f"size={self.size},window={self.window},seed={self.seed},world={self.world or 'default'}"
+
+
+def prepare_run_dir(run_dir: Path, point: Point, seed: str) -> None:
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    config = run_dir / "config"
+    config.mkdir(parents=True)
+    worlds = (point.bin_dir / "worlds.toml").read_text()
+    worlds, n = re.subn(r'(?m)^seed = ".*"$', f'seed = "{seed}"', worlds, count=1)
+    if n != 1:
+        raise RuntimeError(f"no root `seed = \"...\"` line in {point.id}'s worlds.toml")
+    (config / "worlds.toml").write_text(worlds)
+    server = (point.bin_dir / "config.toml").read_text()
+    server = re.sub(r"(?m)^server_port = \d+$", f"server_port = {BENCH_PORT}", server)
+    (config / "config.toml").write_text(server)
+
+
+def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> dict:
+    """Start the server, wait for the pregen log line, then kill it (the world is thrown away)."""
+    run_dir = Path(tmpfs) / "steel-cps-run"
+    prepare_run_dir(run_dir, point, settings.seed)
+    env = dict(os.environ, PREGEN_SIZE=str(settings.size), PREGEN_WINDOW_SIZE=str(settings.window), TERM="dumb")
+    if settings.world:
+        env["WORLD_IDENTIFIER"] = settings.world
+    started = time.monotonic()
+    proc = subprocess.Popen(
+        [str(point.binary)], cwd=run_dir, env=env, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+    )
+    result, startup, tail = None, None, []
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = ANSI_RE.sub("", raw).rstrip()
+            tail = (tail + [line])[-40:]
+            if startup is None and START_RE.search(line):
+                startup = time.monotonic() - started
+            if m := DONE_RE.search(line):
+                result = {"chunks": int(m[1]), "secs": float(m[2]), "cps": float(m[3])}
+                break
+            if time.monotonic() - started > timeout:
+                break
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        shutil.rmtree(run_dir, ignore_errors=True)
+    if result is None:
+        raise RuntimeError("no 'Spawn area prepared' line; last output:\n" + "\n".join(tail))
+    result["startup"] = round(startup or 0.0, 2)
+    result["wall"] = round(time.monotonic() - started, 2)
+    return result
+
+
+def size_penalty(size: int) -> float:
+    over = max(0, size - STEADY_MAX_SIZE) / LARGE_SIZE_RAMP
+    return 1 + (LARGE_SIZE_PENALTY - 1) * min(1.0, over)
+
+
+def cooldown_for(pregen_secs: float) -> float:
+    """Idle as long as the run lasted, capped; short runs barely heat the CPU."""
+    return min(MAX_COOLDOWN_SECS, pregen_secs)
+
+
+@dataclass
+class Anchor:
+    timestamp: float
+    cps: float
+    overhead_secs: float  # startup + teardown, independent of size
+
+
+@dataclass
+class Calibration:
+    """Small runs of the oldest and latest selected releases; others are interpolated by date."""
+
+    size: int
+    anchors: list[Anchor]  # oldest first
+
+    def _anchor_at(self, point: Point) -> Anchor:
+        t = datetime.fromisoformat(point.date).timestamp()
+        a, b = self.anchors[0], self.anchors[-1]
+        f = 0.0 if b.timestamp == a.timestamp else min(1.0, max(0.0, (t - a.timestamp) / (b.timestamp - a.timestamp)))
+        lerp = lambda x, y: x + (y - x) * f
+        return Anchor(t, lerp(a.cps, b.cps), lerp(a.overhead_secs, b.overhead_secs))
+
+    def run_secs(self, point: Point, size: int) -> float:
+        anchor = self._anchor_at(point)
+        pregen = size * size / anchor.cps * size_penalty(size)
+        return pregen + anchor.overhead_secs + cooldown_for(pregen)
+
+    def plan_secs(self, points: list[Point], size: int, runs: int) -> float:
+        return runs * sum(self.run_secs(p, size) for p in points)
+
+    def largest_size_within(self, budget_secs: float, points: list[Point], runs: int, lo: int, hi: int) -> int | None:
+        best = None
+        for size in range(lo, hi + 1, 2):
+            if self.plan_secs(points, size, runs) > budget_secs:
+                break
+            best = size
+        return best
+
+
+def calibrate(oldest: Point, latest: Point, tmpfs: str, timeout: float) -> Calibration:
+    anchors = []
+    for point in [latest] if oldest.id == latest.id else [oldest, latest]:
+        run = run_once(point, Settings(size=CALIBRATION_SIZE), tmpfs, timeout)
+        anchors.append(Anchor(datetime.fromisoformat(point.date).timestamp(), run["cps"], max(0.0, run["wall"] - run["secs"])))
+    return Calibration(size=CALIBRATION_SIZE, anchors=anchors)

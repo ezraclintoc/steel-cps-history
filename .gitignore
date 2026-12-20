@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+# Your own runs (machine-specific); example/ holds a committed sample.
+results.json
+results.tmp
+site/

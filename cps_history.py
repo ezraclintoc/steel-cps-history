@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Benchmark SteelMC worldgen chunks/s from vanilla-parity to the latest release.
+
+    python3 cps_history.py            # interactive: pick points, calibrate, pick size
+    python3 cps_history.py render     # rebuild site/index.html from results.json
+    python3 cps_history.py list       # show releases and PR commits
+
+Data points are GitHub release binaries (downloaded, not compiled). Optionally, every
+PR in prs.json is also compiled at its merge commit and first parent, so each PR gets
+its own before/after delta. Each run is one fresh PREGEN_SIZE pregen on tmpfs with a
+fixed seed; chunks/s is read from the server's own "Spawn area prepared" log line.
+Runs are interleaved across points so thermal drift spreads evenly.
+
+Non-interactive: pass --points and either --size or --budget (plus --prs, --runs).
+"""
+
+from __future__ import annotations
+
+import argparse
+import platform
+import sys
+import time
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+import render
+import sources
+import tui
+from common import RESULTS_FILE, load_results, log, save_results
+from runner import DEFAULT_SEED, DEFAULT_WINDOW, Settings, calibrate, cooldown_for, run_once
+from sources import Point
+
+
+def host_info() -> dict:
+    cpu = platform.processor()
+    try:
+        cpu = next(l.split(":", 1)[1].strip() for l in Path("/proc/cpuinfo").read_text().splitlines() if l.startswith("model name"))
+    except (OSError, StopIteration):
+        pass
+    import os
+
+    return {"cpu": cpu, "threads": os.cpu_count(), "os": platform.platform()}
+
+
+def on_battery() -> bool:
+    supplies = list(Path("/sys/class/power_supply").glob("A*/online"))
+    return bool(supplies) and all(p.read_text().strip() == "0" for p in supplies)
+
+
+def record_metadata(results: dict, releases: list[Point], commits: list[Point]) -> None:
+    """Store what render needs, so rendering works offline."""
+    results["releases"] = [asdict(p) for p in releases]
+    results["commits"] = {p.id: asdict(p) for p in commits} | results.get("commits", {})
+    prs = {}
+    for pr in sources.load_prs():
+        merge = sources.git("rev-parse", f"{pr['merge']}^{{commit}}")
+        prs[str(pr["number"])] = {"merge": merge, "parent": sources.git("rev-parse", f"{merge}^1")}
+    results["pr_commits"] = prs
+
+
+def cmd_list(_args) -> None:
+    print("Releases:")
+    for p in sources.releases():
+        print(f"  {p.label:<10} {p.date[:10]}  {'cached ' if p.ready else '       '} {' '.join(f'#{n}' for n in p.prs)}")
+    print("PR commits (compiled with --prs):")
+    for p in sources.pr_commits():
+        print(f"  {p.sha[:9]}  {p.date[:10]}  {'cached ' if p.ready else '       '} {p.role}")
+
+
+def cmd_run(args) -> None:
+    if on_battery() and not args.allow_battery:
+        sys.exit("On battery power: results would be throttled. Plug in, or pass --allow-battery.")
+    interactive = args.points is None
+    if interactive and not sys.stdin.isatty():
+        sys.exit("No terminal for the interactive setup; pass --points and --size or --budget.")
+
+    releases = sources.releases()
+    commits = sources.pr_commits()
+    if not releases:
+        sys.exit("No usable releases found.")
+
+    if interactive:
+        try:
+            pick = tui.choose_points(releases, commits)
+        except tui.Cancelled:
+            return
+    else:
+        pick = tui.PointChoice(args.points, args.runs, args.prs)
+    chosen = sources.pick_evenly(releases, pick.count) + (commits if pick.include_prs else [])
+    builds = sum(1 for p in chosen if p.kind == "commit" and not p.ready)
+    latest = releases[-1]
+
+    size = args.size
+    if size is None:
+        oldest = chosen[0] if chosen[0].kind == "release" else min((p for p in chosen if p.kind == "release"), key=lambda p: p.date)
+        for p in (oldest, latest):
+            sources.prepare(p)
+        log(f"calibrating at 33×33 on {latest.label}" + ("" if oldest.id == latest.id else f" and {oldest.label}"))
+        cal = calibrate(oldest, latest, args.tmpfs, args.timeout)
+        log("calibration: " + ", ".join(f"{a.cps:,.0f} chunks/s" for a in cal.anchors))
+        if interactive:
+            try:
+                size = tui.choose_size(cal, chosen, pick.runs, builds).size
+            except tui.Cancelled:
+                return
+        else:
+            fit = cal.largest_size_within(args.budget * 60 - builds * sources.EST_BUILD_SECS, chosen, pick.runs,
+                                          tui.MIN_SIZE, tui.MAX_SIZE)
+            if fit is None:
+                sys.exit(f"A {args.budget}-minute budget does not fit even {tui.MIN_SIZE}×{tui.MIN_SIZE}.")
+            size = fit
+    if size % 2 == 0:
+        sys.exit("--size must be odd so the area has a single center chunk.")
+
+    settings = Settings(size=size, window=args.window, seed=args.seed, world=args.world)
+    results = load_results()
+    record_metadata(results, releases, commits)
+    results.setdefault("hosts", {})[settings.key] = host_info()
+    results["last_settings"] = asdict(settings)
+    bucket = results["runs"].setdefault(settings.key, {})
+    failed = results.setdefault("failed", {})
+    save_results(results)
+    log(f"{len(chosen)} points × {pick.runs} runs at {size}×{size}")
+
+    ready = []
+    for p in chosen:
+        try:
+            sources.prepare(p)
+            ready.append(p)
+        except (RuntimeError, OSError) as err:
+            log(f"SKIP {p.label}: {err}")
+            failed[p.id] = str(err)
+            save_results(results)
+
+    started = time.monotonic()
+    for pass_no in range(1, pick.runs + 1):
+        for p in ready:
+            if len(bucket.get(p.id, [])) >= pass_no:
+                continue
+            try:
+                run = run_once(p, settings, args.tmpfs, args.timeout)
+            except RuntimeError as err:
+                log(f"run failed for {p.label}: {err}")
+                failed[p.id] = str(err)
+                save_results(results)
+                continue
+            run["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            bucket.setdefault(p.id, []).append(run)
+            failed.pop(p.id, None)
+            save_results(results)
+            log(f"pass {pass_no}/{pick.runs} {p.label:<10} {p.date[:10]}: {run['cps']:8.1f} chunks/s ({run['secs']:.2f}s)")
+            time.sleep(cooldown_for(run["secs"]))
+    log(f"benchmarking took {tui.duration(time.monotonic() - started)}; results in {RESULTS_FILE}")
+    render.render(settings.key)
+
+
+def cmd_render(args) -> None:
+    results = load_results()
+    if args.size is not None:
+        key = Settings(size=args.size, window=args.window, seed=args.seed, world=args.world).key
+    elif "last_settings" in results:
+        key = Settings(**results["last_settings"]).key
+    else:
+        sys.exit("Nothing measured yet.")
+    render.render(key)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("cmd", nargs="?", default="run", choices=["run", "render", "list"])
+    parser.add_argument("--points", type=int, help="number of releases (non-interactive)")
+    parser.add_argument("--runs", type=int, default=2, help="runs per point; the median is reported")
+    parser.add_argument("--prs", action="store_true", help="also compile every PR in prs.json (before and after)")
+    parser.add_argument("--size", type=int, help="PREGEN_SIZE, odd side length in chunks")
+    parser.add_argument("--budget", type=int, help="minutes; pick the largest size that fits")
+    parser.add_argument("--window", type=int, default=DEFAULT_WINDOW, help="PREGEN_WINDOW_SIZE")
+    parser.add_argument("--seed", default=DEFAULT_SEED)
+    parser.add_argument("--world", help="WORLD_IDENTIFIER, e.g. minecraft:the_end")
+    parser.add_argument("--timeout", type=float, default=900, help="seconds before a run is abandoned")
+    parser.add_argument("--tmpfs", default="/dev/shm", help="directory for throwaway worlds")
+    parser.add_argument("--allow-battery", action="store_true")
+    args = parser.parse_args()
+    if args.cmd == "run" and args.points is not None and args.size is None and args.budget is None:
+        parser.error("--points needs --size or --budget")
+    {"run": cmd_run, "render": cmd_render, "list": cmd_list}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

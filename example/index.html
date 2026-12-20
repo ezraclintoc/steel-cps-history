@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SteelMC worldgen CPS since vanilla parity</title>
+<style>
+/* Steel's palette (steelmc.dev): teal surfaces, teal accent, amber highlight.
+   Series pairs validated for CVD separation, lightness band and 3:1 contrast;
+   dark-mode series are the same teal/amber hues stepped down for the teal-950 surface. */
+.viz-root {
+  color-scheme: light;
+  --surface-1: #f0fdfa;  /* teal-50 */
+  --surface-2: #ffffff;
+  --grid: #c4ede5;       /* teal-200 at 40% on teal-50 */
+  --text-primary: #022f2e;   /* teal-950 */
+  --text-secondary: #00786f; /* teal-700 */
+  --series-1: #009689;   /* teal-600 */
+  --series-2: #e17100;   /* amber-600 */
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-1: #022f2e;  /* teal-950 */
+    --surface-2: #024440;  /* teal-600 at 20% on teal-950 */
+    --grid: #0b4a46;
+    --text-primary: #f0fdfa;   /* teal-50 */
+    --text-secondary: #7aa9a3; /* teal-100 at 60% on teal-950 */
+    --series-1: #00b2a0;
+    --series-2: #e47f00;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --surface-1: #022f2e;
+  --surface-2: #024440;
+  --grid: #0b4a46;
+  --text-primary: #f0fdfa;
+  --text-secondary: #7aa9a3;
+  --series-1: #00b2a0;
+  --series-2: #e47f00;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body.viz-root {
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif;
+}
+main { max-width: 1040px; margin: 0 auto; padding: 40px 24px 64px; }
+h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; letter-spacing: -0.01em; }
+h2 { font-size: 17px; margin: 44px 0 4px; }
+.sub, .note { color: var(--text-secondary); }
+.sub { margin: 0; }
+.note { font-size: 13px; margin: 4px 0 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 28px 0 0; }
+.tile { background: var(--surface-2); border: 1px solid var(--grid); border-radius: 10px; padding: 14px 16px; }
+.tile .label { color: var(--text-secondary); font-size: 13px; }
+.tile .value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .delta { font-size: 13px; color: var(--text-secondary); }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart text { fill: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chart .axis-line, .chart .grid { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
+.chart .ref { stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.chart .ref-label { fill: var(--text-secondary); font-size: 12px; }
+.legend { display: flex; gap: 18px; font-size: 13px; color: var(--text-secondary); margin: 6px 0 4px; flex-wrap: wrap; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key { width: 14px; height: 4px; border-radius: 2px; display: inline-block; }
+.key.dot { width: 10px; height: 10px; border-radius: 50%; }
+.key.ring { width: 10px; height: 10px; border-radius: 50%; background: var(--surface-1) !important; border: 2px solid var(--series-1); }
+.tooltip {
+  position: absolute; pointer-events: none; z-index: 2; display: none;
+  background: var(--surface-1); color: var(--text-primary);
+  border: 1px solid var(--grid); border-radius: 8px; padding: 8px 10px;
+  font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.12); max-width: 320px;
+}
+.tooltip .t-title { font-weight: 600; margin-bottom: 2px; }
+.tooltip .t-muted { color: var(--text-secondary); }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { color: var(--text-secondary); font-weight: 500; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+tr.milestone td { color: var(--text-secondary); font-style: italic; }
+a { color: inherit; text-decoration-color: var(--series-1); text-underline-offset: 2px; }
+code { font-size: 12.5px; }
+.empty { padding: 40px; text-align: center; color: var(--text-secondary); background: var(--surface-2); border-radius: 10px; }
+ul.caveats { padding-left: 18px; color: var(--text-secondary); font-size: 14px; }
+ul.caveats li { margin: 4px 0; }
+.theme-toggle { float: right; background: var(--surface-2); color: var(--text-primary); border: 0; border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+</style>
+</head>
+<body class="viz-root">
+<main>
+  <button class="theme-toggle" id="theme" type="button">Toggle theme</button>
+  <h1>SteelMC worldgen CPS since vanilla parity</h1>
+  <p class="sub" id="subtitle"></p>
+
+  <div class="tiles" id="tiles"></div>
+
+  <h2>Chunks per second over time</h2>
+  <p class="note">Median of the runs at each point. Whiskers show the slowest and fastest run.</p>
+  <div class="legend" id="legend-time"></div>
+  <div class="chart" id="chart-time"></div>
+
+  <h2>Change between measured releases</h2>
+  <p class="note">Each bar compares a release with the previous measured one. Hover to see the CPS PRs shipped in between; feature work in the same window moves the number too.</p>
+  <div class="chart" id="chart-steps"></div>
+
+  <section id="pr-section" hidden>
+    <h2>Change per PR: measured here vs. what the PR reported</h2>
+    <p class="note">Measured = merge commit vs. its parent, compiled and run on this machine. Reported = the figure in the PR description, usually from other hardware, settings and seeds.</p>
+    <div class="legend">
+      <span><i class="key" style="background:var(--series-1)"></i>Measured</span>
+      <span><i class="key" style="background:var(--series-2)"></i>Reported in PR</span>
+    </div>
+    <div class="chart" id="chart-pr"></div>
+  </section>
+
+  <h2>Releases</h2>
+  <div id="table-releases"></div>
+
+  <h2>CPS PRs since parity</h2>
+  <div id="table-prs"></div>
+
+  <h2>Method</h2>
+  <ul class="caveats" id="method"></ul>
+</main>
+
+<script>
+const DATA = {"settings": {"size": "51", "window": "64", "seed": "8500081009970950196", "world": "default"}, "host": {"cpu": "12th Gen Intel(R) Core(TM) i5-12500H", "threads": 16, "os": "Linux-7.3.4-300.fc45.x86_64-x86_64-with-glibc2.44"}, "parity": {"commit": "28975ac2e", "pr": 183, "date": "2026-05-20", "note": "First block-for-block terrain parity (steelmc.dev/blog/announcement). PREGEN_SIZE only exists from 2026-06-16 (d5c851214), so the first benchmarkable point is the parent of #170."}, "releases": [{"id": "v0.10.0+mc26.2", "kind": "release", "label": "v0.10.0", "sha": "47b30d391e511090a48a7e71f5173f4d5f0c0e6d", "date": "2026-06-16T22:28:14+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.10.0%2Bmc26.2/steel-linux", "runs": [409.7, 393.6, 389.4], "median": 393.6}, {"id": "v0.11.0+mc26.2", "kind": "release", "label": "v0.11.0", "sha": "234ccf774e97ad4a80a73bac3f2f1fa6e62af4d1", "date": "2026-06-22T15:41:34+02:00", "prs": [170], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.11.0%2Bmc26.2/steel-linux", "runs": [], "median": null}, {"id": "v0.12.0+mc26.2", "kind": "release", "label": "v0.12.0", "sha": "074aba4d0cc56757f5a4ca8527ab562406ffd84b", "date": "2026-06-24T23:00:26+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.12.0%2Bmc26.2/steel-linux", "runs": [], "median": null}, {"id": "v0.12.1+mc26.2", "kind": "release", "label": "v0.12.1", "sha": "ce326cf8463ffa59189b72aae952490d3062d896", "date": "2026-06-25T12:58:20+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.12.1%2Bmc26.2/steel-linux", "runs": [], "median": null}, {"id": "v0.12.2+mc26.2", "kind": "release", "label": "v0.12.2", "sha": "6248d756259f0f73c61c1e84b562f078acc6ded2", "date": "2026-07-01T00:11:37+02:00", "prs": [197], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.12.2%2Bmc26.2/steel-linux", "runs": [619.9, 606.6, 595.7], "median": 606.6}, {"id": "v0.12.3+mc26.2", "kind": "release", "label": "v0.12.3", "sha": "4dce47ddc72ddd1cb03ab72be1efdf5663c93864", "date": "2026-07-09T00:35:07+02:00", "prs": [237], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.12.3%2Bmc26.2/steel-linux", "runs": [], "median": null}, {"id": "v0.13.0+mc26.2", "kind": "release", "label": "v0.13.0", "sha": "6fa431f514db5f8952f1738b09c3cf9db1c8885f", "date": "2026-07-14T01:23:17+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.13.0%2Bmc26.2/steel-linux", "runs": [], "median": null}, {"id": "v0.13.1+mc26.2", "kind": "release", "label": "v0.13.1", "sha": "8feb8e28dd79915a84994e9b59f2f5d86c245933", "date": "2026-07-15T00:34:22+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.13.1%2Bmc26.2/steel-linux", "runs": [621.7, 619.9, 612.7], "median": 619.9}, {"id": "v0.14.0+mc26.2", "kind": "release", "label": "v0.14.0", "sha": "2f30ffb6d55c6f9b3481fb46cbfc3d4a5e86326d", "date": "2026-07-20T15:28:49+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.14.0%2Bmc26.2/steel-linux", "runs": [], "median": null}, {"id": "v0.15.0+mc26.2", "kind": "release", "label": "v0.15.0", "sha": "b79cf41011846d6bfeb205df86fdaf28916c0058", "date": "2026-07-23T23:57:20+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.15.0%2Bmc26.2/steel-linux", "runs": [], "median": null}, {"id": "v0.15.1+mc26.2", "kind": "release", "label": "v0.15.1", "sha": "d7b22bd2d602400bac09ca1f017ca940073971e9", "date": "2026-07-24T13:04:19+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.15.1%2Bmc26.2/steel-linux", "runs": [], "median": null}, {"id": "v0.15.2+mc26.2", "kind": "release", "label": "v0.15.2", "sha": "c9f6a90b843a984b7c2c522ed7418098083c4780", "date": "2026-07-28T16:47:59+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.15.2%2Bmc26.2/steel-linux", "runs": [734.3, 714.8, 698.9], "median": 714.8}, {"id": "v0.15.3+mc26.2", "kind": "release", "label": "v0.15.3", "sha": "12e072105d7ed93e65a34b149c1b0f12ac926b69", "date": "2026-08-30T19:19:32+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.15.3%2Bmc26.2/steel-linux", "runs": [745.1, 710.9, 710.6], "median": 710.9}, {"id": "v0.15.4+mc26.2", "kind": "release", "label": "v0.15.4", "sha": "e3fd831ae58a849bb45f620e347b4141a43174ba", "date": "2026-10-03T18:59:24+02:00", "prs": [478, 594, 479, 485, 481, 624, 482], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.15.4%2Bmc26.2/steel-linux", "runs": [769.3, 751.1, 749.0], "median": 751.1}, {"id": "v0.15.5+mc26.2", "kind": "release", "label": "v0.15.5", "sha": "6749ecf6d24a420d61a997779219edec0b21da9e", "date": "2026-10-13T23:12:20+02:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.15.5%2Bmc26.2/steel-linux", "runs": [774.5, 748.8, 740.0], "median": 748.8}, {"id": "v0.16.0+mc26.3", "kind": "release", "label": "v0.16.0", "sha": "da3fb73fc05b3114e24babe68b506c98a9185752", "date": "2026-10-13T23:18:04+02:00", "prs": [691], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.16.0%2Bmc26.3/steel-linux", "runs": [703.4, 686.1, 670.0], "median": 686.1}, {"id": "v0.16.1+mc26.3", "kind": "release", "label": "v0.16.1", "sha": "594baebc687777f73fb7d79c0978fb82a55ca138", "date": "2026-10-24T21:49:26+02:00", "prs": [725], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.16.1%2Bmc26.3/steel-linux", "runs": [710.6, 671.6, 687.3], "median": 687.3}, {"id": "v0.17.0+mc26.3", "kind": "release", "label": "v0.17.0", "sha": "1e9d4dff95821d9627a28fc50fe89e67f946d303", "date": "2026-11-06T21:59:35+01:00", "prs": [823], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.17.0%2Bmc26.3/steel-linux", "runs": [890.0, 880.7, 870.7], "median": 880.7}, {"id": "v0.17.1+mc26.3", "kind": "release", "label": "v0.17.1", "sha": "53b73ee805af2df990bc340ab0c02db8d2881b44", "date": "2026-11-20T23:32:42+01:00", "prs": [], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.17.1%2Bmc26.3/steel-linux", "runs": [881.3, 892.9, 873.0], "median": 881.3}, {"id": "v0.17.2+mc26.3", "kind": "release", "label": "v0.17.2", "sha": "2d04796ded9b9df567271cef9e97a15c0fde9a0c", "date": "2026-12-04T23:27:38+01:00", "prs": [942, 946, 947, 969], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.17.2%2Bmc26.3/steel-linux", "runs": [947.6, 911.3, 919.8], "median": 919.8}, {"id": "v0.17.3+mc26.3", "kind": "release", "label": "v0.17.3", "sha": "2f45e16d04582e7dc728e333874f6d1fb2b18d31", "date": "2026-12-18T23:48:50+01:00", "prs": [971, 985], "role": "", "asset_url": "https://github.com/Steel-Foundation/SteelMC/releases/download/v0.17.3%2Bmc26.3/steel-linux", "runs": [981.1, 964.4, 978.3], "median": 978.3}], "commits": [], "steps": [{"from": "v0.10.0", "to": "v0.12.2", "date": "2026-07-01T00:11:37+02:00", "pct": 54.11585365853657, "prs": [170, 197]}, {"from": "v0.12.2", "to": "v0.13.1", "date": "2026-07-15T00:34:22+02:00", "pct": 2.192548631717761, "prs": [237]}, {"from": "v0.13.1", "to": "v0.15.2", "date": "2026-07-28T16:47:59+02:00", "pct": 15.308920793676407, "prs": []}, {"from": "v0.15.2", "to": "v0.15.3", "date": "2026-08-30T19:19:32+02:00", "pct": -0.5456071628427539, "prs": []}, {"from": "v0.15.3", "to": "v0.15.4", "date": "2026-10-03T18:59:24+02:00", "pct": 5.654803769869177, "prs": [478, 594, 479, 485, 481, 624, 482]}, {"from": "v0.15.4", "to": "v0.15.5", "date": "2026-10-13T23:12:20+02:00", "pct": -0.30621754759686537, "prs": []}, {"from": "v0.15.5", "to": "v0.16.0", "date": "2026-10-13T23:18:04+02:00", "pct": -8.373397435897424, "prs": [691]}, {"from": "v0.16.0", "to": "v0.16.1", "date": "2026-10-24T21:49:26+02:00", "pct": 0.17490161783995095, "prs": [725]}, {"from": "v0.16.1", "to": "v0.17.0", "date": "2026-11-06T21:59:35+01:00", "pct": 28.139095009457304, "prs": [823]}, {"from": "v0.17.0", "to": "v0.17.1", "date": "2026-11-20T23:32:42+01:00", "pct": 0.06812762575223452, "prs": []}, {"from": "v0.17.1", "to": "v0.17.2", "date": "2026-12-04T23:27:38+01:00", "pct": 4.368546465448775, "prs": [942, 946, 947, 969]}, {"from": "v0.17.2", "to": "v0.17.3", "date": "2026-12-18T23:48:50+01:00", "pct": 6.360078277886494, "prs": [971, 985]}], "prs": [{"number": 170, "merge": "7037effdb", "title": "General Performance Improvements for world gen", "reported_pct": null, "reported": "build_surface ~8% faster (no CPS figure)", "before": null, "after": null, "measured_pct": null, "release": "v0.11.0"}, {"number": 197, "merge": "11d6039a2", "title": "refactor around noise and micro optimise", "reported_pct": null, "reported": "no measurement", "before": null, "after": null, "measured_pct": null, "release": "v0.12.2"}, {"number": 237, "merge": "739bf7d6f", "title": "multiple micro optimisation", "reported_pct": 7.3, "reported": "1542 -> 1654 CPS (mean of 3, PREGEN_SIZE=301, i7-14700KF)", "before": null, "after": null, "measured_pct": null, "release": "v0.12.3"}, {"number": 478, "merge": "1e98e29df", "title": "perf(worldgen): cache parsed vanilla structure templates", "reported_pct": null, "reported": "allocation reduction only", "before": null, "after": null, "measured_pct": null, "release": "v0.15.4"}, {"number": 594, "merge": "f8c27694c", "title": "Reduce allocations by 55% on world gen", "reported_pct": null, "reported": "-55.7% allocations, speedup not significant", "before": null, "after": null, "measured_pct": null, "release": "v0.15.4"}, {"number": 479, "merge": "f5772db90", "title": "perf(worldgen): sparse per-chunk cache for ore bulk section access", "reported_pct": 7.1, "reported": "-6.6% pregen time (median of 30, PREGEN_SIZE=65)", "before": null, "after": null, "measured_pct": null, "release": "v0.15.4"}, {"number": 485, "merge": "595143f02", "title": "perf(worldgen): reuse trilerp y/x-stage partials across z columns", "reported_pct": 1.3, "reported": "443-445 -> 450 CPS", "before": null, "after": null, "measured_pct": null, "release": "v0.15.4"}, {"number": 481, "merge": "b764c5e82", "title": "perf(light): lease propagation queues from a thread-local pool", "reported_pct": null, "reported": "-7.4% allocated bytes", "before": null, "after": null, "measured_pct": null, "release": "v0.15.4"}, {"number": 624, "merge": "5b9fe9e21", "title": "reduce allocs by 30%", "reported_pct": null, "reported": "-30% allocations", "before": null, "after": null, "measured_pct": null, "release": "v0.15.4"}, {"number": 482, "merge": "cb748081c", "title": "perf(chunk-saver): pack section palettes without per-block linear scans", "reported_pct": null, "reported": "-6.6% allocated bytes", "before": null, "after": null, "measured_pct": null, "release": "v0.15.4"}, {"number": 691, "merge": "da3fb73fc", "title": "26.3 (Minecraft version bump, includes #656 26.3 worldgen)", "milestone": true, "reported_pct": null, "reported": "version bump: the worldgen workload itself changes", "before": null, "after": null, "measured_pct": null, "release": "v0.16.0"}, {"number": 725, "merge": "1a4d21c3f", "title": "Perf/block state properties", "reported_pct": null, "reported": "microbenchmarks only", "before": null, "after": null, "measured_pct": null, "release": "v0.16.1"}, {"number": 823, "merge": "2ee5811fc", "title": "perf: ~29% faster chunk generation", "reported_pct": 29.0, "reported": "~29% faster (title)", "before": null, "after": null, "measured_pct": null, "release": "v0.17.0"}, {"number": 942, "merge": "2cab54ade", "title": "perf(build): speed up release and benchmark compilation", "reported_pct": null, "reported": "release profile: fat -> thin LTO, worldgen benches within +/-1%", "before": null, "after": null, "measured_pct": null, "release": "v0.17.2"}, {"number": 946, "merge": "40c5355cb", "title": "perf(registry): store constant block light properties directly", "reported_pct": 0.9, "reported": "+0.9% CPS", "before": null, "after": null, "measured_pct": null, "release": "v0.17.2"}, {"number": 947, "merge": "4e5cb4579", "title": "Perf/worldgen end island grid", "reported_pct": null, "reported": "+1-4% CPS in the End (benchmark here is Overworld)", "before": null, "after": null, "measured_pct": null, "release": "v0.17.2"}, {"number": 969, "merge": "b9a4ab600", "title": "Pregen optimizations (rasberry pi focus)", "reported_pct": 7.1, "reported": "~2240 -> 2400 CPS on PC, 75 -> 93 on Raspberry Pi 4 (PREGEN_SIZE=301)", "before": null, "after": null, "measured_pct": null, "release": "v0.17.2"}, {"number": 971, "merge": "09f2f713a", "title": "worldgen small improvement", "reported_pct": 0.9, "reported": "+1.12% / +0.60% on two seeds", "before": null, "after": null, "measured_pct": null, "release": "v0.17.3"}, {"number": 985, "merge": "56fb6ba94", "title": "around 1,6% improvement in cps", "reported_pct": 1.6, "reported": "641.7 -> 652.2 CPS (two seeds)", "before": null, "after": null, "measured_pct": null, "release": "v0.17.3"}], "generated": "2026-12-20T03:54+00:00"};
+const REPO = "https://github.com/Steel-Foundation/SteelMC";
+const fmt = (n, d = 0) => n == null ? "—" : n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = n => n == null ? "—" : (n > 0 ? "+" : n < 0 ? "−" : "") + Math.abs(n).toFixed(1) + "%";
+const day = iso => new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const prLinks = ns => ns.length ? ns.map(n => `<a href="${REPO}/pull/${n}">#${n}</a>`).join(" ") : "—";
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs = {}, parent) {
+  const n = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+function niceTicks(min, max, count = 5) {
+  const span = max - min || 1;
+  const step0 = span / count;
+  const mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0);
+  // Floor/ceil so the outermost ticks always enclose the data.
+  const ticks = [];
+  const end = Math.ceil(max / step - 1e-9) * step;
+  for (let v = Math.floor(min / step + 1e-9) * step; v <= end + 1e-9; v += step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+const cssVar = name => getComputedStyle(document.body).getPropertyValue(name).trim();
+
+document.getElementById("theme").onclick = () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "light" : "dark";
+};
+
+const rel = DATA.releases.filter(r => r.median != null);
+const com = DATA.commits;
+const prsMeasured = DATA.prs.filter(p => p.measured_pct != null);
+const s = DATA.settings;
+const size = +s.size;
+document.getElementById("subtitle").innerHTML =
+  `Fresh ${size}×${size} pregen (${fmt(size * size)} chunks), seed <code>${esc(s.seed)}</code>, ${s.world === "default" ? "Overworld" : esc(s.world)}. ` +
+  `Measured on ${esc(DATA.host.cpu || "unknown CPU")} (${DATA.host.threads || "?"} threads). Generated ${day(DATA.generated)}.`;
+
+(() => {
+  const tiles = document.getElementById("tiles");
+  if (!rel.length) return;
+  const first = rel[0], last = rel[rel.length - 1];
+  const items = [
+    ["First release measured", fmt(first.median), `chunks/s · ${first.label}, ${day(first.date)}`],
+    ["Latest release", fmt(last.median), `chunks/s · ${last.label}, ${day(last.date)}`],
+    ["Change", pct((last.median / first.median - 1) * 100), "first to latest, all changes including the 26.3 bump"],
+  ];
+  const perf = prsMeasured.filter(p => !p.milestone);
+  if (perf.length) {
+    const total = perf.reduce((acc, p) => acc * (1 + p.measured_pct / 100), 1);
+    items.push(["Compounded perf-PR gains", pct((total - 1) * 100), `${perf.length} PRs, each against its own parent`]);
+  }
+  tiles.innerHTML = items.map(([l, v, d]) => `<div class="tile"><div class="label">${l}</div><div class="value">${v}</div><div class="delta">${d}</div></div>`).join("");
+})();
+
+const tip = Object.assign(document.createElement("div"), { className: "tooltip" });
+function showTip(host, html, x, y) {
+  if (tip.parentElement !== host) host.appendChild(tip);
+  tip.innerHTML = html;
+  tip.style.display = "block";
+  tip.style.left = Math.min(Math.max(0, x + 14), host.clientWidth - tip.offsetWidth) + "px";
+  tip.style.top = Math.max(0, y - tip.offsetHeight - 12) + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+function drawTime() {
+  const host = document.getElementById("chart-time");
+  host.innerHTML = "";
+  const legend = document.getElementById("legend-time");
+  legend.innerHTML = com.length
+    ? `<span><i class="key" style="background:var(--series-1)"></i>Release</span><span><i class="key dot" style="background:var(--series-2)"></i>PR commit (before / after)</span>`
+    : "";
+  const all = rel.concat(com);
+  if (!all.length) {
+    host.innerHTML = `<div class="empty">No measurements yet. Run <code>cps_history.py</code>.</div>`;
+    return;
+  }
+  const W = host.clientWidth, H = 360, m = { t: 28, r: 64, b: 32, l: 56 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "Median chunks per second over time" }, host);
+  const t0 = new Date(DATA.parity.date).getTime();
+  const t1 = Math.max(...all.map(p => +new Date(p.date))) + 3 * 864e5;
+  const yTicks = niceTicks(0, Math.max(...all.flatMap(p => p.runs)));
+  const yMax = yTicks[yTicks.length - 1];
+  const X = p => m.l + (+new Date(p.date ?? p) - t0) / (t1 - t0) * (W - m.l - m.r);
+  const Y = v => H - m.b - v / yMax * (H - m.t - m.b);
+
+  for (const v of yTicks) {
+    el("line", { class: "grid", x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v) }, svg);
+    el("text", { x: m.l - 8, y: Y(v) + 4, "text-anchor": "end" }, svg).textContent = v >= 10000 ? fmt(v / 1000) + "K" : fmt(v);
+  }
+  el("text", { x: m.l - 8, y: m.t - 12, "text-anchor": "end" }, svg).textContent = "chunks/s";
+  const d = new Date(t0); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + 1);
+  for (; d.getTime() < t1; d.setUTCMonth(d.getUTCMonth() + 1))
+    el("text", { x: X(d.toISOString()), y: H - m.b + 20, "text-anchor": "middle" }, svg).textContent = d.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
+  el("line", { class: "axis-line", x1: m.l, x2: W - m.r, y1: Y(0), y2: Y(0) }, svg);
+
+  const refs = [{ date: DATA.parity.date, label: `Worldgen parity (#${DATA.parity.pr})` }]
+    .concat(DATA.prs.filter(p => p.milestone).map(p => ({ date: p.date || (DATA.releases.find(r => r.prs.includes(p.number)) || {}).date, label: "Minecraft 26.3" })))
+    .filter(r => r.date);
+  for (const r of refs) {
+    const x = X(r.date);
+    el("line", { class: "ref", x1: x, x2: x, y1: m.t - 6, y2: H - m.b }, svg);
+    el("text", { class: "ref-label", x: x + 5, y: m.t - 10 }, svg).textContent = r.label;
+  }
+
+  const c1 = cssVar("--series-1"), c2 = cssVar("--series-2"), surface = cssVar("--surface-1");
+  for (const p of all) {
+    if (p.runs.length < 2) continue;
+    el("line", { x1: X(p), x2: X(p), y1: Y(Math.min(...p.runs)), y2: Y(Math.max(...p.runs)), stroke: p.kind === "commit" ? c2 : c1, "stroke-width": 1, opacity: 0.5 }, svg);
+  }
+  if (rel.length > 1)
+    el("path", { d: rel.map((p, i) => `${i ? "L" : "M"}${X(p).toFixed(1)},${Y(p.median).toFixed(1)}`).join(""),
+      fill: "none", stroke: c1, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+  for (const p of com) el("circle", { cx: X(p), cy: Y(p.median), r: 4, fill: c2, stroke: surface, "stroke-width": 2 }, svg);
+  for (const p of rel) el("circle", { cx: X(p), cy: Y(p.median), r: 4.5, fill: c1, stroke: surface, "stroke-width": 2 }, svg);
+  // Direct labels on the first and latest release only.
+  for (const p of rel.length > 1 ? [rel[0], rel[rel.length - 1]] : rel) {
+    // The first point sits below the rising line, the latest above it.
+    const below = rel.length > 1 && p === rel[0];
+    const t = el("text", { x: X(p) + 8, y: Y(p.median) + (below ? 18 : -10) }, svg);
+    t.textContent = `${p.label} · ${fmt(p.median)}`;
+    t.style.fill = cssVar("--text-primary");
+    if (X(p) + 8 + t.getComputedTextLength() > W) { t.setAttribute("x", X(p) - 8); t.setAttribute("text-anchor", "end"); }
+  }
+
+  const cross = el("line", { class: "grid", y1: m.t, y2: H - m.b, visibility: "hidden" }, svg);
+  const hit = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" }, svg);
+  hit.addEventListener("mousemove", e => {
+    const box = svg.getBoundingClientRect();
+    const mx = (e.clientX - box.left) * (W / box.width), my = (e.clientY - box.top) * (H / box.height);
+    let best = all[0], bd = Infinity;
+    for (const p of all) { const dd = Math.hypot((X(p) - mx), (Y(p.median) - my) * 0.25); if (dd < bd) { bd = dd; best = p; } }
+    cross.setAttribute("x1", X(best)); cross.setAttribute("x2", X(best)); cross.setAttribute("visibility", "visible");
+    const head = best.kind === "release" ? `${esc(best.label)} release` : `${esc(best.label)} · ${esc(best.role)}`;
+    const extra = best.kind === "release" && best.prs.length ? `<div>First ships ${best.prs.map(n => "#" + n).join(", ")}</div>` : "";
+    showTip(host, `<div class="t-title">${fmt(best.median, 1)} chunks/s</div><div>${head}</div>${extra}` +
+      `<div class="t-muted">${day(best.date)} · runs: ${best.runs.map(v => fmt(v, 1)).join(", ")}</div>`,
+      X(best) * box.width / W, Y(best.median) * box.height / H);
+  });
+  hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+}
+
+function hbars(host, rows, series, label, tipHtml) {
+  host.innerHTML = "";
+  if (!rows.length) { host.innerHTML = `<div class="empty">Measure at least two points to see changes.</div>`; return; }
+  const bar = 10, gap = 2, rowH = series.length * bar + (series.length - 1) * gap + 14;
+  const W = host.clientWidth, m = { t: 8, r: 64, b: 28, l: 150 };
+  const H = m.t + m.b + rows.length * rowH;
+  const vals = rows.flatMap(r => series.map(sr => sr.value(r))).filter(v => v != null);
+  const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals), 6);
+  const lo = Math.min(ticks[0], 0), hi = Math.max(ticks[ticks.length - 1], 0);
+  const X = v => m.l + (v - lo) / (hi - lo) * (W - m.l - m.r);
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img" }, host);
+  for (const v of ticks) {
+    el("line", { class: "grid", x1: X(v), x2: X(v), y1: m.t, y2: H - m.b }, svg);
+    el("text", { x: X(v), y: H - m.b + 18, "text-anchor": "middle" }, svg).textContent = (v > 0 ? "+" : "") + v + "%";
+  }
+  rows.forEach((r, i) => {
+    const y0 = m.t + i * rowH + 7;
+    el("text", { x: m.l - 10, y: y0 + (rowH - 14) / 2 + 4, "text-anchor": "end" }, svg).textContent = label(r);
+    series.forEach((sr, k) => {
+      const v = sr.value(r);
+      if (v == null) return;
+      const y = y0 + k * (bar + gap), x0 = X(0), x1 = X(v);
+      const left = Math.min(x0, x1), w = Math.max(Math.abs(x1 - x0), 1), rr = Math.min(4, w / 2, bar / 2);
+      const d = v >= 0
+        ? `M${left},${y}h${w - rr}a${rr},${rr} 0 0 1 ${rr},${rr}v${bar - 2 * rr}a${rr},${rr} 0 0 1 ${-rr},${rr}h${-(w - rr)}z`
+        : `M${left + w},${y}h${-(w - rr)}a${rr},${rr} 0 0 0 ${-rr},${rr}v${bar - 2 * rr}a${rr},${rr} 0 0 0 ${rr},${rr}h${w - rr}z`;
+      el("path", { d, fill: cssVar(sr.color) }, svg);
+      el("text", { x: v >= 0 ? x1 + 6 : x1 - 6, y: y + bar - 1, "text-anchor": v >= 0 ? "start" : "end" }, svg).textContent = pct(v);
+    });
+    const hit = el("rect", { x: 0, y: m.t + i * rowH, width: W, height: rowH, fill: "transparent" }, svg);
+    hit.addEventListener("mousemove", e => { const b = svg.getBoundingClientRect(); showTip(host, tipHtml(r), e.clientX - b.left, e.clientY - b.top); });
+    hit.addEventListener("mouseleave", hideTip);
+  });
+  el("line", { class: "axis-line", x1: X(0), x2: X(0), y1: m.t, y2: H - m.b }, svg);
+}
+
+function drawSteps() {
+  hbars(document.getElementById("chart-steps"), DATA.steps, [{ value: r => r.pct, color: "--series-1" }],
+    r => `${r.from} → ${r.to}`,
+    r => `<div class="t-title">${esc(r.from)} → ${esc(r.to)}: ${pct(r.pct)}</div>` +
+      `<div>${r.prs.length ? "CPS PRs shipped: " + r.prs.map(n => "#" + n).join(", ") : "No CPS PRs in this window"}</div>` +
+      `<div class="t-muted">${day(r.date)}</div>`);
+}
+
+function drawPrs() {
+  const section = document.getElementById("pr-section");
+  const rows = DATA.prs.filter(p => !p.milestone && p.measured_pct != null);
+  section.hidden = !rows.length;
+  if (!rows.length) return;
+  hbars(document.getElementById("chart-pr"), rows,
+    [{ value: p => p.measured_pct, color: "--series-1" }, { value: p => p.reported_pct, color: "--series-2" }],
+    p => `#${p.number}`,
+    p => `<div class="t-title">#${p.number} ${esc(p.title)}</div>` +
+      `<div>Measured: ${pct(p.measured_pct)} <span class="t-muted">(${fmt(p.before, 1)} → ${fmt(p.after, 1)} chunks/s)</span></div>` +
+      `<div>Reported: ${esc(p.reported)}</div>`);
+}
+
+function drawTables() {
+  document.getElementById("table-releases").innerHTML = `<table>
+    <thead><tr><th>Release</th><th class="num">Date</th><th class="num">Median chunks/s</th><th class="num">Runs</th><th>First ships CPS PRs</th></tr></thead>
+    <tbody>${DATA.releases.map(r => `<tr>
+      <td><a href="${REPO}/releases/tag/${encodeURIComponent(r.id)}">${esc(r.label)}</a></td>
+      <td class="num">${day(r.date)}</td><td class="num">${fmt(r.median, 1)}</td>
+      <td class="num">${r.runs.length || "—"}</td><td>${prLinks(r.prs)}</td></tr>`).join("")}</tbody></table>`;
+  document.getElementById("table-prs").innerHTML = `<table>
+    <thead><tr><th>PR</th><th>Title</th><th>Shipped in</th><th class="num">Before</th><th class="num">After</th><th class="num">Measured</th><th>Reported in PR</th></tr></thead>
+    <tbody>${DATA.prs.map(p => `<tr class="${p.milestone ? "milestone" : ""}">
+      <td><a href="${REPO}/pull/${p.number}">#${p.number}</a></td><td>${esc(p.title)}</td><td>${esc(p.release || "—")}</td>
+      <td class="num">${fmt(p.before, 1)}</td><td class="num">${fmt(p.after, 1)}</td><td class="num">${pct(p.measured_pct)}</td>
+      <td>${esc(p.reported)}</td></tr>`).join("")}</tbody></table>`;
+}
+
+document.getElementById("method").innerHTML = [
+  `Start: Steel first matched vanilla terrain block for block on ${day(DATA.parity.date)} (<a href="${REPO}/pull/${DATA.parity.pr}">#${DATA.parity.pr}</a>). <code>PREGEN_SIZE</code> exists from June 16, so the first usable release is the first one after that.`,
+  `Release points use the official <code>steel-linux</code> binaries from GitHub releases, built by CI with <code>--release</code> and no native CPU flags. PR points (optional) are compiled locally at each PR's merge commit and its parent, with that commit's own release profile.`,
+  `Chunks/s comes from the server's own <code>Spawn area prepared</code> log line: a fresh ${size}×${size} pregen, <code>PREGEN_WINDOW_SIZE=${esc(s.window)}</code>, worlds on tmpfs, startup excluded. The seed matches the steelmc.dev benchmark page.`,
+  `Runs are interleaved across points so thermal drift spreads evenly. Changes of about 1% are within run-to-run noise on a laptop; check the whiskers.`,
+  `Minecraft 26.3 changed vanilla worldgen itself, so the step at that line is a workload change. Feature work between releases (for example entity world spawning, #887) also moves the line.`,
+  `#947 optimizes End islands; the default world is the Overworld, so expect about 0% for it here.`,
+].map(t => `<li>${t}</li>`).join("");
+
+function drawAll() { drawTime(); drawSteps(); drawPrs(); }
+drawAll();
+drawTables();
+let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(drawAll, 120); });
+new MutationObserver(drawAll).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawAll);
+</script>
+</body>
+</html>

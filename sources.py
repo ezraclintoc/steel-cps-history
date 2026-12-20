@@ -19,7 +19,9 @@ API = f"https://api.github.com/repos/{OWNER_REPO}"
 CLONE = CACHE_DIR / "steel"  # private blobless clone of upstream
 TARGET_DIR = CACHE_DIR / "target"
 RELEASE_BIN_DIR = CACHE_DIR / "releases"
-COMMIT_BIN_DIR = CACHE_DIR / "bins"
+COMMIT_BIN_DIR = CACHE_DIR / "commits"
+# The features Steel's release workflow builds with, so PR points match release points.
+RELEASE_FEATURES = "stand-alone,deadlock_detection"
 RELEASE_ASSET = "steel-linux"
 
 # First block-for-block terrain parity: #183, 2026-05-20.
@@ -85,9 +87,21 @@ def ensure_clone() -> None:
     _fetched = True
 
 
+def _github_token() -> str | None:
+    """GITHUB_TOKEN, else the gh CLI's login; anonymous calls are limited to 60 an hour."""
+    if token := os.environ.get("GITHUB_TOKEN"):
+        return token
+    if shutil.which("gh") is None:
+        return None
+    proc = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip() or None
+
+
 def github(path: str):
     req = urllib.request.Request(f"{API}{path}", headers={"Accept": "application/vnd.github+json", "User-Agent": "steel-cps-history"})
-    if token := os.environ.get("GITHUB_TOKEN"):
+    if token := _github_token():
         req.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.load(resp)
@@ -125,11 +139,22 @@ def releases() -> list[Point]:
     return points
 
 
-def pr_commits() -> list[Point]:
-    """Merge commit and first parent of every PR in prs.json, deduplicated, oldest first."""
+PR_SCOPES = ("off", "claimed", "all")
+
+
+def prs_in_scope(scope: str) -> list[dict]:
+    """`claimed`: PRs that reported a CPS gain. `all`: every perf PR. Milestones never: releases cover them."""
+    if scope == "off":
+        return []
+    wanted = {"cps"} if scope == "claimed" else {"cps", "partial", "none"}
+    return [pr for pr in load_prs() if pr["claim"] in wanted]
+
+
+def pr_commits(scope: str = "all") -> list[Point]:
+    """Merge commit and first parent of each PR in `scope`, deduplicated, oldest first."""
     ensure_clone()
     by_sha: dict[str, Point] = {}
-    for pr in load_prs():
+    for pr in prs_in_scope(scope):
         merge = git("rev-parse", f"{pr['merge']}^{{commit}}")
         parent = git("rev-parse", f"{merge}^1")
         for sha, role in ((parent, f"before #{pr['number']}"), (merge, f"after #{pr['number']}")):
@@ -166,7 +191,7 @@ def prepare(point: Point) -> None:
         log(f"building {point.sha[:9]} ({point.role})")
         started = time.monotonic()
         env = dict(os.environ, CARGO_TARGET_DIR=str(TARGET_DIR))
-        proc = subprocess.run(["cargo", "build", "--release", "--locked", "-p", "steel"], cwd=CLONE, env=env)
+        proc = subprocess.run(["cargo", "build", "--release", "--locked", "-p", "steel", "--features", RELEASE_FEATURES], cwd=CLONE, env=env)
         if proc.returncode != 0:
             raise RuntimeError(f"build failed for {point.sha}")
         shutil.copy2(TARGET_DIR / "release" / "steel", point.binary)

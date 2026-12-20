@@ -2,7 +2,7 @@
 """Benchmark SteelMC worldgen chunks/s from vanilla-parity to the latest release.
 
     python3 cps_history.py            # interactive: pick points, calibrate, pick size
-    python3 cps_history.py render     # rebuild site/index.html from results.json
+    python3 cps_history.py render     # rebuild site/index.html from results.json (--example: README sample)
     python3 cps_history.py list       # show releases and PR commits
 
 Data points are GitHub release binaries (downloaded, not compiled). Optionally, every
@@ -27,7 +27,7 @@ from pathlib import Path
 import render
 import sources
 import tui
-from common import RESULTS_FILE, load_results, log, save_results
+from common import EXAMPLE_DIR, RESULTS_FILE, load_results, log, save_results
 from runner import DEFAULT_SEED, DEFAULT_WINDOW, Settings, calibrate, cooldown_for, run_once
 from sources import Point
 
@@ -63,8 +63,8 @@ def cmd_list(_args) -> None:
     print("Releases:")
     for p in sources.releases():
         print(f"  {p.label:<10} {p.date[:10]}  {'cached ' if p.ready else '       '} {' '.join(f'#{n}' for n in p.prs)}")
-    print("PR commits (compiled with --prs):")
-    for p in sources.pr_commits():
+    print("PR commits (--prs all; --prs claimed keeps only PRs that reported a CPS gain):")
+    for p in sources.pr_commits("all"):
         print(f"  {p.sha[:9]}  {p.date[:10]}  {'cached ' if p.ready else '       '} {p.role}")
 
 
@@ -76,7 +76,7 @@ def cmd_run(args) -> None:
         sys.exit("No terminal for the interactive setup; pass --points and --size or --budget.")
 
     releases = sources.releases()
-    commits = sources.pr_commits()
+    commits = {scope: sources.pr_commits(scope) for scope in sources.PR_SCOPES}
     if not releases:
         sys.exit("No usable releases found.")
 
@@ -87,7 +87,7 @@ def cmd_run(args) -> None:
             return
     else:
         pick = tui.PointChoice(args.points, args.runs, args.prs)
-    chosen = sources.pick_evenly(releases, pick.count) + (commits if pick.include_prs else [])
+    chosen = sources.pick_evenly(releases, pick.count) + commits[pick.pr_scope]
     builds = sum(1 for p in chosen if p.kind == "commit" and not p.ready)
     latest = releases[-1]
 
@@ -115,7 +115,7 @@ def cmd_run(args) -> None:
 
     settings = Settings(size=size, window=args.window, seed=args.seed, world=args.world)
     results = load_results()
-    record_metadata(results, releases, commits)
+    record_metadata(results, releases, commits["all"])
     results.setdefault("hosts", {})[settings.key] = host_info()
     results["last_settings"] = asdict(settings)
     bucket = results["runs"].setdefault(settings.key, {})
@@ -163,7 +163,10 @@ def cmd_render(args) -> None:
         key = Settings(**results["last_settings"]).key
     else:
         sys.exit("Nothing measured yet.")
-    render.render(key)
+    if args.example:
+        render.render(key, EXAMPLE_DIR, screenshots=True)
+    else:
+        render.render(key, screenshots=args.screenshots)
 
 
 def main() -> None:
@@ -171,7 +174,8 @@ def main() -> None:
     parser.add_argument("cmd", nargs="?", default="run", choices=["run", "render", "list"])
     parser.add_argument("--points", type=int, help="number of releases (non-interactive)")
     parser.add_argument("--runs", type=int, default=2, help="runs per point; the median is reported")
-    parser.add_argument("--prs", action="store_true", help="also compile every PR in prs.json (before and after)")
+    parser.add_argument("--prs", nargs="?", const="claimed", default="off", choices=sources.PR_SCOPES,
+                        help="also compile PRs before/after: 'claimed' (reported a CPS gain, default) or 'all'")
     parser.add_argument("--size", type=int, help="PREGEN_SIZE, odd side length in chunks")
     parser.add_argument("--budget", type=int, help="minutes; pick the largest size that fits")
     parser.add_argument("--window", type=int, default=DEFAULT_WINDOW, help="PREGEN_WINDOW_SIZE")
@@ -180,6 +184,8 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=900, help="seconds before a run is abandoned")
     parser.add_argument("--tmpfs", default="/dev/shm", help="directory for throwaway worlds")
     parser.add_argument("--allow-battery", action="store_true")
+    parser.add_argument("--screenshots", action="store_true", help="render: also write light/dark PNGs (needs Chrome)")
+    parser.add_argument("--example", action="store_true", help="render: write example/ (page + screenshots) for the README")
     args = parser.parse_args()
     if args.cmd == "run" and args.points is not None and args.size is None and args.budget is None:
         parser.error("--points needs --size or --budget")

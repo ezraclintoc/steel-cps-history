@@ -4,8 +4,14 @@ Benchmarks [SteelMC](https://github.com/Steel-Foundation/SteelMC) worldgen chunk
 from the first release after block-for-block vanilla terrain parity (#183, 2026-05-20) to the
 latest release, and renders the results as a self-contained web page.
 
-**[Example page](example/index.html)**: 13 releases at 51×51, measured on an i5-12500H.
-Download it and open it in a browser; it has no external dependencies.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="example/screenshot-dark.png">
+  <img alt="Chart of SteelMC worldgen chunks per second rising from 394 at v0.10.0 to 978 at v0.17.3, with per-release changes below" src="example/screenshot-light.png">
+</picture>
+
+Example: 13 releases at 51×51 on an i5-12500H. The full interactive page, with hover
+details and tables, is [example/index.html](example/index.html); download it and open it in a
+browser (it has no external dependencies).
 
 ## Usage
 
@@ -15,20 +21,23 @@ Requires Linux on x86_64, Python 3.10+ and git. Rust/cargo is only needed for pe
 python3 cps_history.py          # interactive setup, then benchmark + render
 python3 cps_history.py list     # releases, PR commits, cache state
 python3 cps_history.py render   # rebuild site/index.html from results.json
+python3 cps_history.py render --example   # refresh example/ and the README screenshots
 ```
 
 The interactive flow:
 
 1. **Data points**: how many releases between v0.10.0 (the first with `PREGEN_SIZE`) and the
-   latest, spread evenly in time. Individual PRs (`prs.json`, compiled at each merge commit
-   and its parent) are off by default because each build takes minutes.
+   latest, spread evenly in time. **Individual PRs** compiles PRs from `prs.json` at their
+   merge commit and its parent: `off` (default), `claimed` (the 8 PRs that reported a CPS
+   gain, about 2 h of builds) or `all` (every perf PR, about 5 h).
 2. **Calibration**: the oldest and latest selected releases run once at 33×33 (a few seconds).
 3. **Size**: pick a region size, or a time budget and get the largest size that fits. The
    default is the largest size that finishes in about a minute (never below 33×33).
 
-Non-interactive: `--points 5 --runs 2 --size 51`, or `--points 21 --budget 30 [--prs]`.
+Non-interactive: `--points 5 --runs 2 --size 51`, or `--points 21 --budget 30 --prs claimed`.
 
-Your results go to `results.json` and `site/index.html`, both gitignored.
+Your results go to `results.json` and `site/index.html`, both gitignored. Screenshots
+(`--screenshots`, `--example`) need Chrome or Chromium.
 
 ## How it measures
 
@@ -42,12 +51,16 @@ Your results go to `results.json` and `site/index.html`, both gitignored.
 - Runs are interleaved across points, with a cooldown as long as the run (capped at 10 s),
   so thermal drift spreads evenly.
 - `results.json` is keyed by settings, so runs at different sizes sit side by side.
+- A run that doesn't finish within `--timeout` (default 900 s) is killed and recorded as failed.
 - Refuses to run on battery unless `--allow-battery` is given.
 
 ## Caveats
 
 - Releases bundle several PRs, so release-to-release changes also include feature work.
   Use the per-PR option to isolate one PR.
+- Release binaries are built with Steel's `deadlock_detection` feature, which adds a little
+  lock overhead. Every release has it, and PR commits are built with the same features as
+  the release workflow (`stand-alone,deadlock_detection`), so all points are comparable.
 - Minecraft 26.3 changed vanilla worldgen itself; the step at that release is a workload
   change, not a regression.
 - Chunks/s stays roughly flat up to about 101×101 and drops beyond it, so compare results

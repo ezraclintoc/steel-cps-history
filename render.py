@@ -1,12 +1,19 @@
-"""Turn results.json into the self-contained site/index.html."""
+"""Turn results.json into a self-contained index.html, optionally with screenshots."""
 
 from __future__ import annotations
 
 import json
+import shutil
 import statistics
+import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 
-from common import PRS_FILE, SITE_FILE, TEMPLATE_FILE, load_results, log
+from common import PRS_FILE, SITE_DIR, TEMPLATE_FILE, load_results, log
+
+CHROMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+# Tiles, the time chart and the per-release bars, at 2x for sharp README images.
+SHOT_WIDTH, SHOT_HEIGHT, SHOT_SCALE = 1100, 1215, 2
 
 
 def _measure(runs: list[dict]) -> dict:
@@ -18,7 +25,24 @@ def _pct(before, after):
     return (after / before - 1) * 100 if before and after else None
 
 
-def render(settings_key: str) -> None:
+def screenshot(page: Path, out_dir: Path) -> None:
+    """screenshot-light.png and screenshot-dark.png of `page`, via headless Chrome/Chromium."""
+    chrome = next((c for c in CHROMES if shutil.which(c)), None)
+    if chrome is None:
+        raise RuntimeError(f"screenshots need one of: {', '.join(CHROMES)}")
+    for theme, flags in (("light", ["--blink-settings=preferredColorScheme=1"]),
+                         ("dark", ["--blink-settings=preferredColorScheme=0"])):
+        out = out_dir / f"screenshot-{theme}.png"
+        subprocess.run(
+            [chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", *flags,
+             f"--window-size={SHOT_WIDTH},{SHOT_HEIGHT}", f"--force-device-scale-factor={SHOT_SCALE}",
+             f"--screenshot={out}", page.resolve().as_uri() + "?shot"],  # ?shot hides the theme button
+            check=True, capture_output=True,
+        )
+        log(f"wrote {out}")
+
+
+def render(settings_key: str, out_dir: Path = SITE_DIR, screenshots: bool = False) -> None:
     results = load_results()
     meta = json.loads(PRS_FILE.read_text())
     bucket = results["runs"].get(settings_key, {})
@@ -62,7 +86,10 @@ def render(settings_key: str) -> None:
         "generated": datetime.now(timezone.utc).isoformat(timespec="minutes"),
     }
     html = TEMPLATE_FILE.read_text().replace("/*__DATA__*/null", json.dumps(data).replace("</", "<\\/"))
-    SITE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SITE_FILE.write_text(html)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    page = out_dir / "index.html"
+    page.write_text(html)
     measured = sum(1 for p in releases if p["median"] is not None)
-    log(f"wrote {SITE_FILE} ({measured} releases, {len(commits)} PR commits measured)")
+    log(f"wrote {page} ({measured} releases, {len(commits)} PR commits measured)")
+    if screenshots:
+        screenshot(page, out_dir)

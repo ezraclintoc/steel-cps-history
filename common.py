@@ -11,7 +11,8 @@ TOOL_DIR = Path(__file__).resolve().parent
 PRS_FILE = TOOL_DIR / "prs.json"
 RESULTS_FILE = TOOL_DIR / "results.json"
 TEMPLATE_FILE = TOOL_DIR / "template.html"
-SITE_FILE = TOOL_DIR / "site" / "index.html"
+SITE_DIR = TOOL_DIR / "site"  # your own runs (gitignored)
+EXAMPLE_DIR = TOOL_DIR / "example"  # committed sample shown in the README
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "steel-cps-history"
 
 

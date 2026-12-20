@@ -6,7 +6,7 @@ import curses
 from dataclasses import dataclass
 
 from runner import Calibration
-from sources import EST_BUILD_SECS, Point, pick_evenly
+from sources import EST_BUILD_SECS, PR_SCOPES, Point, pick_evenly
 
 MIN_SIZE, MAX_SIZE = 17, 301
 FIRST_RUN_TARGET_SECS = 60
@@ -23,7 +23,7 @@ class Cancelled(Exception):
 class PointChoice:
     count: int
     runs: int
-    include_prs: bool
+    pr_scope: str  # one of sources.PR_SCOPES
 
 
 @dataclass
@@ -139,11 +139,10 @@ def _timeline(win, y: int, releases: list[Point], chosen: list[Point]) -> None:
     _put(win, y + 2, max(3, 3 + width - len(right)), right, Theme.dim)
 
 
-def _points_screen(stdscr, releases: list[Point], commits: list[Point]) -> PointChoice:
+def _points_screen(stdscr, releases: list[Point], commits: dict[str, list[Point]]) -> PointChoice:
     curses.curs_set(0)
     Theme.init()
-    count, runs, include_prs, focus = min(5, len(releases)), 2, False, 0
-    uncached = sum(1 for c in commits if not c.ready)
+    count, runs, scope_i, focus = min(5, len(releases)), 2, 0, 0
     while True:
         chosen = pick_evenly(releases, count)
         stdscr.erase()
@@ -152,8 +151,14 @@ def _points_screen(stdscr, releases: list[Point], commits: list[Point]) -> Point
         _timeline(stdscr, 4, releases, chosen)
         _row(stdscr, 8, focus == 0, "Data points", f"◀ {count} / {len(releases)} releases ▶", "spread evenly over time; first and latest always included")
         _row(stdscr, 9, focus == 1, "Runs per point", f"◀ {runs} ▶", "median is reported")
-        pr_note = f"compiles {len(commits)} commits, {uncached} not cached: ~{duration(uncached * EST_BUILD_SECS)} of builds"
-        _row(stdscr, 10, focus == 2, "Individual PRs", "[x] on" if include_prs else "[ ] off", pr_note)
+        scope = PR_SCOPES[scope_i]
+        if scope == "off":
+            pr_note = "per-PR before/after needs local builds; releases need none"
+        else:
+            todo = [c for c in commits[scope] if not c.ready]
+            what = "PRs that reported a CPS gain" if scope == "claimed" else "every perf PR"
+            pr_note = f"{what}: {len(commits[scope])} commits, {len(todo)} to build (~{duration(len(todo) * EST_BUILD_SECS)})"
+        _row(stdscr, 10, focus == 2, "Individual PRs", f"◀ {scope} ▶", pr_note)
         _put(stdscr, 12, 2, "Selected releases", curses.A_BOLD)
         x = 22
         for mark, attr, text in (("●", Theme.accent, "selected"), ("┼", Theme.amber, "ships a CPS PR"), ("·", Theme.dim, "other release")):
@@ -176,13 +181,13 @@ def _points_screen(stdscr, releases: list[Point], commits: list[Point]) -> Point
         elif key in (curses.KEY_DOWN, ord("j"), 9):
             focus = (focus + 1) % 3
         elif key in (10, 13, curses.KEY_ENTER):
-            return PointChoice(count, runs, include_prs)
+            return PointChoice(count, runs, PR_SCOPES[scope_i])
         elif focus == 0 and sign:
             count = max(2, min(len(releases), count + sign * step))
         elif focus == 1 and sign:
             runs = max(1, min(10, runs + sign * step))
         elif focus == 2 and (sign or key == ord(" ")):
-            include_prs = not include_prs
+            scope_i = (scope_i + (sign or 1)) % len(PR_SCOPES)
 
 
 def _size_screen(stdscr, cal: Calibration, points: list[Point], runs: int, builds: int) -> SizeChoice:
@@ -245,7 +250,7 @@ def _size_screen(stdscr, cal: Calibration, points: list[Point], runs: int, build
             budget_i = max(0, min(len(BUDGET_MINUTES) - 1, budget_i + sign * (3 if big else 1)))
 
 
-def choose_points(releases: list[Point], commits: list[Point]) -> PointChoice:
+def choose_points(releases: list[Point], commits: dict[str, list[Point]]) -> PointChoice:
     return curses.wrapper(_points_screen, releases, commits)
 
 

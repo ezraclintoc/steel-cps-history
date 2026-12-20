@@ -155,6 +155,7 @@ function niceTicks(min, max, count = 5) {
 }
 const cssVar = name => getComputedStyle(document.body).getPropertyValue(name).trim();
 
+if (new URLSearchParams(location.search).has("shot")) document.getElementById("theme").hidden = true;
 document.getElementById("theme").onclick = () => {
   const root = document.documentElement;
   const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
@@ -163,6 +164,8 @@ document.getElementById("theme").onclick = () => {
 
 const rel = DATA.releases.filter(r => r.median != null);
 const com = DATA.commits;
+const isMilestone = p => p.claim === "milestone";
+const CLAIM_LABEL = { cps: "CPS gain", partial: "partial", none: "none", milestone: "version bump" };
 const prsMeasured = DATA.prs.filter(p => p.measured_pct != null);
 const s = DATA.settings;
 const size = +s.size;
@@ -179,7 +182,7 @@ document.getElementById("subtitle").innerHTML =
     ["Latest release", fmt(last.median), `chunks/s · ${last.label}, ${day(last.date)}`],
     ["Change", pct((last.median / first.median - 1) * 100), "first to latest, all changes including the 26.3 bump"],
   ];
-  const perf = prsMeasured.filter(p => !p.milestone);
+  const perf = prsMeasured.filter(p => !isMilestone(p));
   if (perf.length) {
     const total = perf.reduce((acc, p) => acc * (1 + p.measured_pct / 100), 1);
     items.push(["Compounded perf-PR gains", pct((total - 1) * 100), `${perf.length} PRs, each against its own parent`]);
@@ -229,7 +232,7 @@ function drawTime() {
   el("line", { class: "axis-line", x1: m.l, x2: W - m.r, y1: Y(0), y2: Y(0) }, svg);
 
   const refs = [{ date: DATA.parity.date, label: `Worldgen parity (#${DATA.parity.pr})` }]
-    .concat(DATA.prs.filter(p => p.milestone).map(p => ({ date: p.date || (DATA.releases.find(r => r.prs.includes(p.number)) || {}).date, label: "Minecraft 26.3" })))
+    .concat(DATA.prs.filter(isMilestone).map(p => ({ date: p.date || (DATA.releases.find(r => r.prs.includes(p.number)) || {}).date, label: "Minecraft 26.3" })))
     .filter(r => r.date);
   for (const r of refs) {
     const x = X(r.date);
@@ -320,7 +323,7 @@ function drawSteps() {
 
 function drawPrs() {
   const section = document.getElementById("pr-section");
-  const rows = DATA.prs.filter(p => !p.milestone && p.measured_pct != null);
+  const rows = DATA.prs.filter(p => !isMilestone(p) && p.measured_pct != null);
   section.hidden = !rows.length;
   if (!rows.length) return;
   hbars(document.getElementById("chart-pr"), rows,
@@ -339,16 +342,16 @@ function drawTables() {
       <td class="num">${day(r.date)}</td><td class="num">${fmt(r.median, 1)}</td>
       <td class="num">${r.runs.length || "—"}</td><td>${prLinks(r.prs)}</td></tr>`).join("")}</tbody></table>`;
   document.getElementById("table-prs").innerHTML = `<table>
-    <thead><tr><th>PR</th><th>Title</th><th>Shipped in</th><th class="num">Before</th><th class="num">After</th><th class="num">Measured</th><th>Reported in PR</th></tr></thead>
-    <tbody>${DATA.prs.map(p => `<tr class="${p.milestone ? "milestone" : ""}">
-      <td><a href="${REPO}/pull/${p.number}">#${p.number}</a></td><td>${esc(p.title)}</td><td>${esc(p.release || "—")}</td>
+    <thead><tr><th>PR</th><th>Title</th><th>Claim</th><th>Shipped in</th><th class="num">Before</th><th class="num">After</th><th class="num">Measured</th><th>Reported in PR</th></tr></thead>
+    <tbody>${DATA.prs.map(p => `<tr class="${isMilestone(p) ? "milestone" : ""}">
+      <td><a href="${REPO}/pull/${p.number}">#${p.number}</a></td><td>${esc(p.title)}</td><td>${CLAIM_LABEL[p.claim] || "—"}</td><td>${esc(p.release || "—")}</td>
       <td class="num">${fmt(p.before, 1)}</td><td class="num">${fmt(p.after, 1)}</td><td class="num">${pct(p.measured_pct)}</td>
       <td>${esc(p.reported)}</td></tr>`).join("")}</tbody></table>`;
 }
 
 document.getElementById("method").innerHTML = [
   `Start: Steel first matched vanilla terrain block for block on ${day(DATA.parity.date)} (<a href="${REPO}/pull/${DATA.parity.pr}">#${DATA.parity.pr}</a>). <code>PREGEN_SIZE</code> exists from June 16, so the first usable release is the first one after that.`,
-  `Release points use the official <code>steel-linux</code> binaries from GitHub releases, built by CI with <code>--release</code> and no native CPU flags. PR points (optional) are compiled locally at each PR's merge commit and its parent, with that commit's own release profile.`,
+  `Release points use the official <code>steel-linux</code> binaries from GitHub releases, built by CI with <code>--release</code> and no native CPU flags. They include Steel's <code>deadlock_detection</code> feature, which adds a little lock overhead to every release alike, so the trend still holds. PR points (optional) are compiled locally at each PR's merge commit and its parent, with that commit's own release profile.`,
   `Chunks/s comes from the server's own <code>Spawn area prepared</code> log line: a fresh ${size}×${size} pregen, <code>PREGEN_WINDOW_SIZE=${esc(s.window)}</code>, worlds on tmpfs, startup excluded. The seed matches the steelmc.dev benchmark page.`,
   `Runs are interleaved across points so thermal drift spreads evenly. Changes of about 1% are within run-to-run noise on a laptop; check the whiskers.`,
   `Minecraft 26.3 changed vanilla worldgen itself, so the step at that line is a workload change. Feature work between releases (for example entity world spawning, #887) also moves the line.`,

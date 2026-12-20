@@ -7,6 +7,7 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -30,6 +31,14 @@ MAX_COOLDOWN_SECS = 10.0
 START_RE = re.compile(r"Preparing spawn area: (\d+) chunks")
 DONE_RE = re.compile(r"Spawn area prepared: (\d+) chunks in ([\d.]+)s \(([\d.]+) chunks/s\)")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 @dataclass
@@ -72,6 +81,11 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
     )
     result, startup, tail = None, None, []
+    # Killing the process group closes stdout, which ends the read loop even if the
+    # server hangs without printing anything.
+    timed_out = threading.Event()
+    watchdog = threading.Timer(timeout, lambda: (timed_out.set(), _kill_group(proc)))
+    watchdog.start()
     try:
         assert proc.stdout is not None
         for raw in proc.stdout:
@@ -82,15 +96,14 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
             if m := DONE_RE.search(line):
                 result = {"chunks": int(m[1]), "secs": float(m[2]), "cps": float(m[3])}
                 break
-            if time.monotonic() - started > timeout:
-                break
     finally:
-        if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGKILL)
+        watchdog.cancel()
+        _kill_group(proc)
         proc.wait()
         shutil.rmtree(run_dir, ignore_errors=True)
     if result is None:
-        raise RuntimeError("no 'Spawn area prepared' line; last output:\n" + "\n".join(tail))
+        reason = f"timed out after {timeout:.0f}s" if timed_out.is_set() else f"exited with code {proc.returncode}"
+        raise RuntimeError(f"{reason} before 'Spawn area prepared'; last output:\n" + "\n".join(tail))
     result["startup"] = round(startup or 0.0, 2)
     result["wall"] = round(time.monotonic() - started, 2)
     return result

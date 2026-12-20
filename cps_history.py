@@ -28,7 +28,7 @@ import render
 import screenshots
 import sources
 import tui
-from common import EXAMPLE_DIR, RESULTS_FILE, load_results, log, save_results
+from common import EXAMPLE_DIR, RESULTS_FILE, link, load_results, log, save_results
 from runner import DEFAULT_SEED, DEFAULT_WINDOW, Settings, calibrate, cooldown_for, run_once
 from sources import Point
 
@@ -152,7 +152,7 @@ def cmd_run(args) -> None:
             save_results(results)
             log(f"pass {pass_no}/{pick.runs} {p.label:<10} {p.date[:10]}: {run['cps']:8.1f} chunks/s ({run['secs']:.2f}s)")
             time.sleep(cooldown_for(run["secs"]))
-    log(f"benchmarking took {tui.duration(time.monotonic() - started)}; results in {RESULTS_FILE}")
+    log(f"benchmarking took {tui.duration(time.monotonic() - started)}; results in {link(RESULTS_FILE)}")
     render.render(settings.key)
 
 

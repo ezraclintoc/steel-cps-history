@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -18,6 +19,16 @@ CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "st
 
 def log(msg: str) -> None:
     print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+def link(path: Path) -> str:
+    """`path` as a clickable terminal hyperlink (OSC 8; Ctrl+click in most terminals).
+
+    Plain text when output is piped or redirected, so logs stay clean.
+    """
+    if not sys.stdout.isatty():
+        return str(path)
+    return f"\033]8;;{path.resolve().as_uri()}\033\\{path}\033]8;;\033\\"
 
 
 def load_results() -> dict:

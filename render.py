@@ -7,7 +7,7 @@ import statistics
 from datetime import datetime, timezone
 from pathlib import Path
 
-from common import PRS_FILE, SITE_DIR, TEMPLATE_FILE, load_results, log
+from common import PRS_FILE, SITE_DIR, TEMPLATE_FILE, link, load_results, log
 from screenshots import page_screenshot
 
 def _measure(runs: list[dict]) -> dict:
@@ -68,6 +68,6 @@ def render(settings_key: str, out_dir: Path = SITE_DIR, screenshots: bool = Fals
     page = out_dir / "index.html"
     page.write_text(html)
     measured = sum(1 for p in releases if p["median"] is not None)
-    log(f"wrote {page} ({measured} releases, {len(commits)} PR commits measured)")
+    log(f"wrote {link(page)} ({measured} releases, {len(commits)} PR commits measured)")
     if screenshots:
         page_screenshot(page, out_dir / "screenshot.png")

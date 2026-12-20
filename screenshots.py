@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 import tui
-from common import log
+from common import link, log
 from runner import Anchor, Calibration
 from sources import Point
 
@@ -47,7 +47,7 @@ def _capture(url: str, out: Path, width: int, height: int, dark: bool = True, tr
          f"--force-device-scale-factor={SCALE}", f"--screenshot={out}", url],
         check=True, capture_output=True,
     )
-    log(f"wrote {out}")
+    log(f"wrote {link(out)}")
 
 
 def page_screenshot(page: Path, out: Path) -> None:

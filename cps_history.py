@@ -29,7 +29,7 @@ import screenshots
 import sources
 import tui
 from common import EXAMPLE_DIR, RESULTS_FILE, link, load_results, log, save_results
-from runner import DEFAULT_SEED, DEFAULT_WINDOW, Settings, calibrate, cooldown_for, run_once
+from runner import RUN_FORMAT, DEFAULT_SEED, DEFAULT_WINDOW, Settings, calibrate, cooldown_for, run_once
 from sources import Point
 
 
@@ -137,7 +137,7 @@ def cmd_run(args) -> None:
     started = time.monotonic()
     for pass_no in range(1, pick.runs + 1):
         for p in ready:
-            if len(bucket.get(p.id, [])) >= pass_no:
+            if sum(r.get("format", 1) >= RUN_FORMAT for r in bucket.get(p.id, [])) >= pass_no:
                 continue
             try:
                 run = run_once(p, settings, args.tmpfs, args.timeout)
@@ -150,7 +150,11 @@ def cmd_run(args) -> None:
             bucket.setdefault(p.id, []).append(run)
             failed.pop(p.id, None)
             save_results(results)
-            log(f"pass {pass_no}/{pick.runs} {p.label:<10} {p.date[:10]}: {run['cps']:8.1f} chunks/s ({run['secs']:.2f}s)")
+            extra = "".join([
+                f", {run['cpu_secs'] / run['secs']:.1f} cores" if run.get("cpu_secs") else "",
+                f", {run['peak_mb']:,.0f} MiB peak" if run.get("peak_mb") else "",
+            ])
+            log(f"pass {pass_no}/{pick.runs} {p.label:<10} {p.date[:10]}: {run['cps']:8.1f} chunks/s ({run['secs']:.2f}s{extra})")
             time.sleep(cooldown_for(run["secs"]))
     log(f"benchmarking took {tui.duration(time.monotonic() - started)}; results in {link(RESULTS_FILE)}")
     render.render(settings.key)

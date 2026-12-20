@@ -28,9 +28,32 @@ LARGE_SIZE_PENALTY = 1.3
 LARGE_SIZE_RAMP = 50  # sizes over which the penalty phases in
 MAX_COOLDOWN_SECS = 10.0
 
+# Bumped when runs start recording new fields; older runs don't count toward resuming.
+# 2: cpu_secs and peak_mb.
+RUN_FORMAT = 2
 START_RE = re.compile(r"Preparing spawn area: (\d+) chunks")
 DONE_RE = re.compile(r"Spawn area prepared: (\d+) chunks in ([\d.]+)s \(([\d.]+) chunks/s\)")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _cpu_secs(pid: int) -> float | None:
+    """User + system CPU time of the whole process (all threads) so far."""
+    try:
+        # Fields after the ")" that closes the command name; utime and stime are 12th and 13th.
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except OSError:
+        return None
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def _peak_mb(pid: int) -> float | None:
+    """Peak resident memory of the process so far (VmHWM), in MiB."""
+    try:
+        status = Path(f"/proc/{pid}/status").read_text()
+    except OSError:
+        return None
+    m = re.search(r"^VmHWM:\s+(\d+) kB", status, re.M)
+    return int(m[1]) / 1024 if m else None
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -80,7 +103,7 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
         [str(point.binary)], cwd=run_dir, env=env, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
     )
-    result, startup, tail = None, None, []
+    result, startup, cpu_at_start, tail = None, None, None, []
     # Killing the process group closes stdout, which ends the read loop even if the
     # server hangs without printing anything.
     timed_out = threading.Event()
@@ -93,8 +116,15 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
             tail = (tail + [line])[-40:]
             if startup is None and START_RE.search(line):
                 startup = time.monotonic() - started
+                cpu_at_start = _cpu_secs(proc.pid)
             if m := DONE_RE.search(line):
                 result = {"chunks": int(m[1]), "secs": float(m[2]), "cps": float(m[3])}
+                # Read before the kill: the process is still alive and idle here.
+                cpu_now, peak = _cpu_secs(proc.pid), _peak_mb(proc.pid)
+                if cpu_now is not None and cpu_at_start is not None:
+                    result["cpu_secs"] = round(cpu_now - cpu_at_start, 2)
+                if peak is not None:
+                    result["peak_mb"] = round(peak, 1)
                 break
     finally:
         watchdog.cancel()
@@ -104,6 +134,7 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
     if result is None:
         reason = f"timed out after {timeout:.0f}s" if timed_out.is_set() else f"exited with code {proc.returncode}"
         raise RuntimeError(f"{reason} before 'Spawn area prepared'; last output:\n" + "\n".join(tail))
+    result["format"] = RUN_FORMAT
     result["startup"] = round(startup or 0.0, 2)
     result["wall"] = round(time.monotonic() - started, 2)
     return result

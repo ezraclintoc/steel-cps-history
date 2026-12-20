@@ -22,8 +22,8 @@ from sources import Point
 
 CHROMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
 SCALE = 2  # device pixels per CSS pixel, for sharp README images
-# Tiles, the time chart and the per-release bars.
-PAGE_WIDTH, PAGE_HEIGHT = 1100, 1215
+# Everything above the tables: tiles, time chart, per-release bars, metric charts.
+PAGE_WIDTH, PAGE_HEIGHT = 1100, 2075
 TERMINAL_COLS = 112
 TERMINAL_BG = "#101418"
 TERMINAL_FG = "#d7dde3"

@@ -10,9 +10,23 @@ from pathlib import Path
 from common import PRS_FILE, SITE_DIR, TEMPLATE_FILE, link, load_results, log
 from screenshots import page_screenshot
 
+# Secondary metrics, each computed per run then reduced to a median per point. Runs from
+# before a metric existed lack its fields and are skipped for that metric only.
+METRICS = {
+    "cps_per_cpu": lambda r: r["chunks"] / r["cpu_secs"] if r.get("cpu_secs") else None,
+    "cores": lambda r: r["cpu_secs"] / r["secs"] if r.get("cpu_secs") else None,
+    "peak_mb": lambda r: r.get("peak_mb"),
+    "startup": lambda r: r.get("startup"),
+}
+
+
 def _measure(runs: list[dict]) -> dict:
     cps = [r["cps"] for r in runs]
-    return {"runs": cps, "median": statistics.median(cps) if cps else None}
+    metrics = {}
+    for name, value in METRICS.items():
+        vals = [v for v in map(value, runs) if v is not None]
+        metrics[name] = statistics.median(vals) if vals else None
+    return {"runs": cps, "median": statistics.median(cps) if cps else None, "metrics": metrics}
 
 
 def _pct(before, after):

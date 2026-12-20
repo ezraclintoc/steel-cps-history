@@ -87,6 +87,9 @@ code { font-size: 12.5px; }
 .empty { padding: 40px; text-align: center; color: var(--text-secondary); background: var(--surface-2); border-radius: 10px; }
 ul.caveats { padding-left: 18px; color: var(--text-secondary); font-size: 14px; }
 ul.caveats li { margin: 4px 0; }
+.multiples { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 28px 36px; margin-top: 16px; }
+.multiples h3 { font-size: 14px; margin: 0; }
+.multiples .note { margin: 2px 0 6px; }
 .theme-toggle { float: right; background: var(--surface-2); color: var(--text-primary); border: 0; border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
 </style>
 </head>
@@ -106,6 +109,10 @@ ul.caveats li { margin: 4px 0; }
   <h2>Change between measured releases</h2>
   <p class="note">Each bar compares a release with the previous measured one. Hover to see the CPS PRs shipped in between; feature work in the same window moves the number too.</p>
   <div class="chart" id="chart-steps"></div>
+
+  <h2>Efficiency, memory and startup</h2>
+  <p class="note">Median per release, same timeline as above. Each chart has its own scale.</p>
+  <div class="multiples" id="multiples"></div>
 
   <section id="pr-section" hidden>
     <h2>Change per PR: measured here vs. what the PR reported</h2>
@@ -277,6 +284,82 @@ function drawTime() {
   hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
 }
 
+const METRICS = [
+  { key: "cps_per_cpu", title: "Chunks per CPU-second", unit: "chunks/CPU-s", digits: 1,
+    note: "Work done per second of CPU time during pregen, so it doesn't depend on core count. Higher is better." },
+  { key: "cores", title: "Cores busy during pregen", unit: "cores", digits: 1, max: +DATA.host.threads || null,
+    note: `Average CPU time per wall-clock second, out of ${DATA.host.threads || "?"} threads. Not better or worse by itself.` },
+  { key: "peak_mb", title: "Peak memory", unit: "MiB", digits: 0,
+    note: "Highest resident memory of the server process, startup and pregen included. Lower is better." },
+  { key: "startup", title: "Startup time", unit: "s", digits: 2,
+    note: "Launch to the start of pregen: registries, world setup, spawn search. Lower is better." },
+];
+
+function drawMetric(host, metric) {
+  host.innerHTML = `<h3>${metric.title}</h3><p class="note">${metric.note}</p>`;
+  const pts = DATA.releases.filter(r => r.metrics && r.metrics[metric.key] != null);
+  if (!pts.length) {
+    host.insertAdjacentHTML("beforeend", `<div class="empty">Not recorded in these runs. Benchmark again to collect it.</div>`);
+    return;
+  }
+  const chart = Object.assign(document.createElement("div"), { className: "chart" });
+  host.appendChild(chart);
+  const v = p => p.metrics[metric.key];
+  const W = chart.clientWidth, H = 190, m = { t: 18, r: 56, b: 26, l: 44 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": `${metric.title} per release` }, chart);
+  const t0 = new Date(DATA.parity.date).getTime();
+  const t1 = Math.max(...rel.concat(com, pts).map(p => +new Date(p.date))) + 3 * 864e5;
+  // A fixed ceiling (the thread count, for cores) keeps the scale honest about headroom.
+  const top = Math.max(...pts.map(v));
+  const yTicks = metric.max >= top ? [0, 1, 2, 3, 4].map(i => metric.max * i / 4) : niceTicks(0, top, 4);
+  const yMax = yTicks[yTicks.length - 1];
+  const X = p => m.l + (+new Date(p.date ?? p) - t0) / (t1 - t0) * (W - m.l - m.r);
+  const Y = val => H - m.b - val / yMax * (H - m.t - m.b);
+  for (const t of yTicks) {
+    el("line", { class: "grid", x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t) }, svg);
+    el("text", { x: m.l - 6, y: Y(t) + 4, "text-anchor": "end" }, svg).textContent = fmt(t, t % 1 ? 1 : 0);
+  }
+  const d = new Date(t0); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + 1);
+  for (; d.getTime() < t1; d.setUTCMonth(d.getUTCMonth() + 2))
+    el("text", { x: X(d.toISOString()), y: H - m.b + 18, "text-anchor": "middle" }, svg).textContent = d.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
+  el("line", { class: "axis-line", x1: m.l, x2: W - m.r, y1: Y(0), y2: Y(0) }, svg);
+  for (const p of DATA.prs.filter(isMilestone)) {
+    const date = p.date || (DATA.releases.find(r => r.prs.includes(p.number)) || {}).date;
+    if (!date) continue;
+    el("line", { class: "ref", x1: X(date), x2: X(date), y1: m.t - 4, y2: H - m.b }, svg);
+    el("text", { class: "ref-label", x: X(date) + 4, y: m.t - 4 }, svg).textContent = "26.3";
+  }
+  const c1 = cssVar("--series-1"), surface = cssVar("--surface-1");
+  if (pts.length > 1)
+    el("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${X(p).toFixed(1)},${Y(v(p)).toFixed(1)}`).join(""),
+      fill: "none", stroke: c1, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+  for (const p of pts) el("circle", { cx: X(p), cy: Y(v(p)), r: 4, fill: c1, stroke: surface, "stroke-width": 2 }, svg);
+  const last = pts[pts.length - 1];
+  const label = el("text", { x: X(last) + 8, y: Y(v(last)) + 4 }, svg);
+  label.textContent = fmt(v(last), metric.digits);
+  label.style.fill = cssVar("--text-primary");
+
+  const cross = el("line", { class: "grid", y1: m.t, y2: H - m.b, visibility: "hidden" }, svg);
+  const hit = el("rect", { x: m.l, y: 0, width: W - m.l - m.r, height: H - m.b, fill: "transparent" }, svg);
+  hit.addEventListener("mousemove", e => {
+    const box = svg.getBoundingClientRect();
+    const mx = (e.clientX - box.left) * (W / box.width);
+    const best = pts.reduce((a, b) => Math.abs(X(b) - mx) < Math.abs(X(a) - mx) ? b : a);
+    cross.setAttribute("x1", X(best)); cross.setAttribute("x2", X(best)); cross.setAttribute("visibility", "visible");
+    showTip(chart, `<div class="t-title">${fmt(v(best), metric.digits)} ${metric.unit}</div><div>${esc(best.label)}</div>` +
+      `<div class="t-muted">${day(best.date)}</div>`, X(best) * box.width / W, Y(v(best)) * box.height / H);
+  });
+  hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+}
+
+function drawMetrics() {
+  const host = document.getElementById("multiples");
+  host.innerHTML = "";
+  // Add every cell before drawing, so each chart measures its final grid width.
+  const cells = METRICS.map(() => host.appendChild(document.createElement("div")));
+  METRICS.forEach((metric, i) => drawMetric(cells[i], metric));
+}
+
 function hbars(host, rows, series, label, tipHtml) {
   host.innerHTML = "";
   if (!rows.length) { host.innerHTML = `<div class="empty">Measure at least two points to see changes.</div>`; return; }
@@ -336,10 +419,11 @@ function drawPrs() {
 
 function drawTables() {
   document.getElementById("table-releases").innerHTML = `<table>
-    <thead><tr><th>Release</th><th class="num">Date</th><th class="num">Median chunks/s</th><th class="num">Runs</th><th>First ships CPS PRs</th></tr></thead>
+    <thead><tr><th>Release</th><th class="num">Date</th><th class="num">Median chunks/s</th><th class="num">Chunks/CPU-s</th><th class="num">Peak MiB</th><th class="num">Startup s</th><th class="num">Runs</th><th>First ships CPS PRs</th></tr></thead>
     <tbody>${DATA.releases.map(r => `<tr>
       <td><a href="${REPO}/releases/tag/${encodeURIComponent(r.id)}">${esc(r.label)}</a></td>
       <td class="num">${day(r.date)}</td><td class="num">${fmt(r.median, 1)}</td>
+      <td class="num">${fmt(r.metrics.cps_per_cpu, 1)}</td><td class="num">${fmt(r.metrics.peak_mb)}</td><td class="num">${fmt(r.metrics.startup, 2)}</td>
       <td class="num">${r.runs.length || "—"}</td><td>${prLinks(r.prs)}</td></tr>`).join("")}</tbody></table>`;
   document.getElementById("table-prs").innerHTML = `<table>
     <thead><tr><th>PR</th><th>Title</th><th>Claim</th><th>Shipped in</th><th class="num">Before</th><th class="num">After</th><th class="num">Measured</th><th>Reported in PR</th></tr></thead>
@@ -351,14 +435,15 @@ function drawTables() {
 
 document.getElementById("method").innerHTML = [
   `Start: Steel first matched vanilla terrain block for block on ${day(DATA.parity.date)} (<a href="${REPO}/pull/${DATA.parity.pr}">#${DATA.parity.pr}</a>). <code>PREGEN_SIZE</code> exists from June 16, so the first usable release is the first one after that.`,
-  `Release points use the official <code>steel-linux</code> binaries from GitHub releases, built by CI with <code>--release</code> and no native CPU flags. They include Steel's <code>deadlock_detection</code> feature, which adds a little lock overhead to every release alike, so the trend still holds. PR points (optional) are compiled locally at each PR's merge commit and its parent, with that commit's own release profile.`,
+  `Release points use the official <code>steel-linux</code> binaries from GitHub releases, built by CI with <code>--release</code> and no native CPU flags. They include Steel's <code>deadlock_detection</code> feature, which adds a little lock overhead to every release alike, so the trend still holds. PR points (optional) are compiled locally at each PR's merge commit and its parent, with the same features as the release builds.`,
   `Chunks/s comes from the server's own <code>Spawn area prepared</code> log line: a fresh ${size}×${size} pregen, <code>PREGEN_WINDOW_SIZE=${esc(s.window)}</code>, worlds on tmpfs, startup excluded. The seed matches the steelmc.dev benchmark page.`,
+  `CPU time and peak memory come from <code>/proc</code> for the server process (all threads). CPU time is counted from the start of pregen to its end; peak memory covers the whole run.`,
   `Runs are interleaved across points so thermal drift spreads evenly. Changes of about 1% are within run-to-run noise on a laptop; check the whiskers.`,
   `Minecraft 26.3 changed vanilla worldgen itself, so the step at that line is a workload change. Feature work between releases (for example entity world spawning, #887) also moves the line.`,
   `#947 optimizes End islands; the default world is the Overworld, so expect about 0% for it here.`,
 ].map(t => `<li>${t}</li>`).join("");
 
-function drawAll() { drawTime(); drawSteps(); drawPrs(); }
+function drawAll() { drawTime(); drawSteps(); drawMetrics(); drawPrs(); }
 drawAll();
 drawTables();
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(drawAll, 120); });

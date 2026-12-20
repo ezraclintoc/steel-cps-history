@@ -4,9 +4,10 @@ Benchmarks [SteelMC](https://github.com/Steel-Foundation/SteelMC) worldgen chunk
 from the first release after block-for-block vanilla terrain parity (#183, 2026-05-20) to the
 latest release, and renders the results as a self-contained web page.
 
-![The generated page: SteelMC worldgen chunks per second rising from 394 at v0.10.0 to 978 at v0.17.3, with the change between releases below](example/screenshot.png)
+![The generated page: SteelMC worldgen chunks per second rising from 394 at v0.10.0 to 980 at v0.17.3, the change between releases, and small charts of CPU efficiency, cores busy, peak memory and startup time](example/screenshot.png)
 
-The generated page, from an example run of 13 releases at 51×51 on an i5-12500H. The full
+The generated page, from an example run of all 21 releases at 51×51 on an i5-12500H
+(13 of them with CPU and memory data). The full
 page, with hover details and tables, is [example/index.html](example/index.html) (download it
 and open it in a browser; it has no external dependencies).
 
@@ -51,6 +52,10 @@ Your results go to `results.json` and `site/index.html`, both gitignored. Images
   is thrown away).
 - Runs are interleaved across points, with a cooldown as long as the run (capped at 10 s),
   so thermal drift spreads evenly.
+- Besides chunks/s, each run records chunks per CPU-second, cores busy, peak memory (from
+  `/proc` for the server process, all threads) and startup time, shown as small charts
+  under the main one. Runs from before CPU and memory were recorded are kept for chunks/s
+  but don't count toward resuming, so the next run tops them up.
 - `results.json` is keyed by settings, so runs at different sizes sit side by side.
 - A run that doesn't finish within `--timeout` (default 900 s) is killed and recorded as failed.
 - Refuses to run on battery unless `--allow-battery` is given.

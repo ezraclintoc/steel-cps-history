@@ -218,7 +218,7 @@ class Dashboard(common.Reporter):
     def _header(self, win, w: int, now: float) -> int:
         s = self.settings
         pass_no = self.fields.get("pass_no")
-        title = f"{s.size}×{s.size} chunks · {self.runs} run{'s' * (self.runs != 1)} each"
+        title = f"{s.size}×{s.size} chunks · seed {s.seed} · {self.runs} run{'s' * (self.runs != 1)} each"
         if pass_no:
             title += f" · pass {pass_no} of {self.runs}"
         _put(win, 0, 2, "Steel CPS history", Theme.accent)

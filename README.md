@@ -77,6 +77,11 @@ Your results go to `results.json` and `site/index.html`, both gitignored. Images
   [steelmc.dev benchmark page](https://steelmc.dev/reference/benchmarks/). Chunks/s is read
   from the server's own `Spawn area prepared` log line, then the server is killed (the world
   is thrown away).
+- Every server and every run uses the same seed (`--seed`, shown on the page, the dashboard
+  and the viewer). After each pregen, once its numbers are taken, the tool asks the server
+  `/seed` and fails the run if it answers with a different one. Steel v0.17.1 and later,
+  Horizon and Pumpkin answer. Older Steel releases read console commands only from a
+  terminal, so their seed is set in their config but can't be confirmed this way.
 - Runs are interleaved across points, with a cooldown as long as the run (capped at 10 s),
   so thermal drift spreads evenly.
 - Besides chunks/s, each run records chunks per CPU-second, cores busy, peak memory (from

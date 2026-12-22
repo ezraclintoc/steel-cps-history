@@ -224,7 +224,9 @@ class Viewer:
         _put(win, 0, 2, "SteelMC worldgen CPS", Theme.accent)
         world = "Overworld" if s["world"] == "default" else s["world"]
         switch = f"s: settings {self.key_i + 1}/{len(self.keys)}" if len(self.keys) > 1 else ""
-        sub = f"{render.settings_label(self.keys[self.key_i])} pregen · {world} · {host.get('cpu', '?')}"
+        label = render.settings_label(self.keys[self.key_i])  # names the seed only when it isn't the default
+        seed = "" if " seed " in label else f" · seed {s['seed']}"
+        sub = f"{label} pregen · {world}{seed} · {host.get('cpu', '?')}"
         room = w - 24 - len(switch) - 4
         _put(win, 0, 24, sub if len(sub) <= room else sub[:room - 1] + "…", Theme.dim)
         _put(win, 0, w - len(switch) - 2, switch, Theme.dim)

@@ -34,6 +34,12 @@ MAX_COOLDOWN_SECS = 10.0
 # 2: cpu_secs and peak_mb. (others_cores, added later, is optional: runs without it count as clean.)
 RUN_FORMAT = 2
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# Every server answers /seed on its console: "Seed: 123" (Steel) or "Seed: [123]" (Horizon, Pumpkin).
+SEED_RE = re.compile(r"Seed: \[?(-?\d+)\]?")
+SEED_CHECK_SECS = 5.0
+# Points that didn't answer /seed this session (Steel before v0.17.1 reads console input only
+# from a terminal); they aren't asked again.
+_NO_SEED_ANSWER: set[str] = set()
 
 
 def _stat_fields(pid: int) -> list[str] | None:
@@ -262,6 +268,35 @@ def _read_lines(stream, out: queue.Queue) -> None:
     out.put(None)
 
 
+def _check_seed(proc: subprocess.Popen, lines: queue.Queue, want: str) -> bool | None:
+    """Ask the server for its world seed after the pregen (timing is already taken).
+
+    Asks once a second, since a console may start reading a moment after the pregen ends.
+    True when it matches `want`, None when the server never answered; a different seed is an error.
+    """
+    deadline, asked = time.monotonic() + SEED_CHECK_SECS, 0.0
+    while time.monotonic() < deadline:
+        if time.monotonic() - asked >= 1.0:
+            try:
+                proc.stdin.write("seed\n")
+                proc.stdin.flush()
+            except OSError:
+                return None
+            asked = time.monotonic()
+        common.poll()
+        try:
+            raw = lines.get(timeout=0.1)
+        except queue.Empty:
+            continue
+        if raw is None:
+            return None
+        if m := SEED_RE.search(ANSI_RE.sub("", raw)):
+            if m[1] != want:
+                raise RuntimeError(f"generated with seed {m[1]}, not {want}")
+            return True
+    return None
+
+
 def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> dict:
     """Start the server, run one pregen, then kill it (the world is thrown away)."""
     driver = driver_for(point)
@@ -319,6 +354,12 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
                 result["noisy"] = others > BUSY_CORES
             if peak is not None:
                 result["peak_mb"] = round(peak, 1)
+            wall = time.monotonic() - started
+            if point.id not in _NO_SEED_ANSWER:
+                result["seed_ok"] = _check_seed(proc, lines, settings.seed)
+                if result["seed_ok"] is None:
+                    _NO_SEED_ANSWER.add(point.id)
+                    common.log(f"{point.label} doesn't answer /seed, so its seed can't be confirmed (it's set in its config)")
     finally:
         _kill_tree(proc)
         proc.wait()
@@ -329,7 +370,7 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
         raise RuntimeError(f"{driver.name}: {reason} before the pregen finished; last output:\n" + "\n".join(tail))
     result["format"] = RUN_FORMAT
     result["startup"] = round(startup or 0.0, 2)
-    result["wall"] = round(time.monotonic() - started, 2)
+    result["wall"] = round(wall, 2)
     return result
 
 

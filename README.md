@@ -38,17 +38,18 @@ The interactive flow:
    `prs.json` PRs between each pair of neighbours, so each step in the chart covers a similar
    amount of perf work (PRs that ship together in one release can't be split). **Individual PRs** compiles PRs from `prs.json` at their
    merge commit and its parent: `off` (default), `claimed` (the 8 PRs that reported a CPS
-   gain, about 2 h of builds) or `all` (every perf PR, about 5 h).
+   gain, about 2 h of builds) or `all` (every perf PR, about 5 h). **Compare with** adds the
+   latest Horizon and/or Pumpkin release (see [Other servers](#other-servers)).
 2. **Calibration**: the oldest and latest selected releases run once at 33×33 (a few seconds).
 3. **Size**: pick a region size, or a time budget and get the largest size that fits. The
    default is the largest size that finishes in about a minute (never below 33×33).
 
 An interactive run ends in the results viewer. Its tabs are Overview, Steps, Metrics,
-Releases and PRs (keys `1`–`5` or Tab). `←→` moves the selected release, `↑↓` scrolls, `s`
+Releases, PRs and Compare (keys `1`–`6` or Tab). `←→` moves the selected release, `↑↓` scrolls, `s`
 switches between sizes you've measured, `o` opens the web page in your browser, `q` quits.
 
 Non-interactive: `--points 5 --runs 2 --size 51`, or `--points 21 --budget 30 --prs claimed`, or
-`--points 7 --spread prs --size 51`. Ctrl+C stops cleanly: finished runs are already saved, and
+`--points 7 --spread prs --size 51`, or `--points 1 --size 101 --compare both`. Ctrl+C stops cleanly: finished runs are already saved, and
 the next run resumes from them.
 
 Your results go to `results.json` and `site/index.html`, both gitignored. Images
@@ -81,6 +82,36 @@ Your results go to `results.json` and `site/index.html`, both gitignored. Images
     don't count toward resuming; the page and the viewer show how many were dropped.
 - A run that doesn't finish within `--timeout` (default 900 s) is killed and recorded as failed.
 - Refuses to run on battery unless `--allow-battery` is given.
+
+## Other servers
+
+`--compare horizon|pumpkin|both` (or the setup's **Compare with** row) also runs the latest
+release of two other Rust servers. They generate the same square around chunk (0, 0), with the
+same seed, through the same harness, so CPU, memory, startup and the background check match
+Steel's runs. The page and the viewer's Compare tab put them next to the latest measured Steel
+release.
+
+- **[Horizon](https://github.com/horizon-rust/horizon)** has its own `/pregen`, typed on its
+  console. Its chunks/s comes from its own final log line, as Steel's does. Horizon's release
+  reads Minecraft's data from your own copy of the game, so the first run prepares it with
+  Horizon's `horizon-prepare`: about a minute, about 1 GB in `~/.cache/steel-cps-history`.
+  It needs:
+  - the Minecraft Java version Horizon pins (26.3 for v0.2.97), launched once from the
+    official launcher or Prism Launcher (`--minecraft-dir` if yours lives elsewhere);
+  - Java 25.
+
+  The version JSON, asset index and server jar it pins are Mojang's public files; the tool
+  fetches them by the SHA-1 Horizon pins, and checks your client jar against its pin too.
+- **[Pumpkin](https://github.com/Pumpkin-MC/Pumpkin)** has no pregen command and logs nothing
+  when chunks finish. The tool force-loads the square with `/forceload` (16×16 chunks per
+  command), and the pregen ends when Pumpkin's CPU use falls back to idle. That end is accurate
+  to about 0.1 s, so use 101×101 or larger for Pumpkin. Its binary is checked against the
+  release's SHA-256. It runs with telemetry, Bedrock, query and LAN discovery off, on
+  127.0.0.1 only.
+
+Each server targets its own Minecraft version (Steel 26.3, Horizon 26.3, Pumpkin 26.4 at the
+time of writing), and each counts the border ring it needs around the square its own way, so
+treat small differences as noise. Comparisons use the Overworld only.
 
 ## Caveats
 

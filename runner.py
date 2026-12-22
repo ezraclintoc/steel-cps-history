@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import queue
 import re
 import shutil
 import signal
@@ -31,29 +32,53 @@ MAX_COOLDOWN_SECS = 10.0
 # Bumped when runs start recording new fields; older runs don't count toward resuming.
 # 2: cpu_secs and peak_mb. (others_cores, added later, is optional: runs without it count as clean.)
 RUN_FORMAT = 2
-START_RE = re.compile(r"Preparing spawn area: (\d+) chunks")
-DONE_RE = re.compile(r"Spawn area prepared: (\d+) chunks in ([\d.]+)s \(([\d.]+) chunks/s\)")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
-def _cpu_secs(pid: int) -> float | None:
-    """User + system CPU time of the whole process (all threads) so far."""
+def _stat_fields(pid: int) -> list[str] | None:
+    """Fields of /proc/<pid>/stat after the ")" that closes the command name."""
     try:
-        # Fields after the ")" that closes the command name; utime and stime are 12th and 13th.
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     except OSError:
         return None
-    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 
-def _peak_mb(pid: int) -> float | None:
-    """Peak resident memory of the process so far (VmHWM), in MiB."""
-    try:
-        status = Path(f"/proc/{pid}/status").read_text()
-    except OSError:
-        return None
-    m = re.search(r"^VmHWM:\s+(\d+) kB", status, re.M)
-    return int(m[1]) / 1024 if m else None
+def tree_pids(root: int) -> set[int]:
+    """`root` and every process descended from it (Horizon runs its engine as a child)."""
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit() and (fields := _stat_fields(int(entry.name))):
+            children.setdefault(int(fields[1]), []).append(int(entry.name))
+    pids, todo = set(), [root]
+    while todo:
+        pid = todo.pop()
+        if pid not in pids:
+            pids.add(pid)
+            todo += children.get(pid, [])
+    return pids
+
+
+def tree_cpu_secs(root: int) -> float | None:
+    """User + system CPU time of the server's processes (all threads) so far."""
+    total, seen = 0, False
+    for pid in tree_pids(root):
+        if fields := _stat_fields(pid):
+            # utime and stime are the 12th and 13th fields after the command name.
+            total, seen = total + int(fields[11]) + int(fields[12]), True
+    return total / os.sysconf("SC_CLK_TCK") if seen else None
+
+
+def tree_peak_mb(root: int) -> float | None:
+    """Largest peak resident memory (VmHWM) among the server's processes, in MiB."""
+    peaks = []
+    for pid in tree_pids(root):
+        try:
+            status = Path(f"/proc/{pid}/status").read_text()
+        except OSError:
+            continue
+        if m := re.search(r"^VmHWM:\s+(\d+) kB", status, re.M):
+            peaks.append(int(m[1]) / 1024)
+    return max(peaks) if peaks else None
 
 
 # More than this many cores used by other processes means the machine is busy; a desktop
@@ -113,7 +138,7 @@ class Background:
     """CPU used by everything except the server and this tool, over one pregen."""
 
     def __init__(self, server_pid: int):
-        self.server_pid = server_pid
+        self.server_pid = server_pid  # the root of the server's process tree
         self.procs, self.system, self.own = _process_cpu(), _system_busy_secs(), _own_cpu_secs()
         self.started = time.monotonic()
 
@@ -127,8 +152,9 @@ class Background:
         # Names only cover processes still alive at the end; the total above covers all.
         tick = os.sysconf("SC_CLK_TCK")
         per_name: dict[str, float] = {}
+        server = tree_pids(self.server_pid)
         for pid, (name, ticks) in procs.items():
-            if pid in (self.server_pid, os.getpid()):
+            if pid in server or pid == os.getpid():
                 continue
             used = ticks - self.procs[pid][1] if pid in self.procs else ticks
             per_name[name] = per_name.get(name, 0.0) + used / tick / elapsed
@@ -141,10 +167,16 @@ def is_clean(run: dict) -> bool:
     return not run.get("noisy")
 
 
-def _kill_group(proc: subprocess.Popen) -> None:
-    if proc.poll() is None:
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill the server's process group, and any descendant that left it."""
+    pids = tree_pids(proc.pid) if proc.poll() is None else set()
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    for pid in pids - {proc.pid}:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
 
@@ -161,71 +193,135 @@ class Settings:
         return f"size={self.size},window={self.window},seed={self.seed},world={self.world or 'default'}"
 
 
-def prepare_run_dir(run_dir: Path, point: Point, seed: str) -> None:
-    if run_dir.exists():
-        shutil.rmtree(run_dir)
-    config = run_dir / "config"
-    config.mkdir(parents=True)
-    worlds = (point.bin_dir / "worlds.toml").read_text()
-    worlds, n = re.subn(r'(?m)^seed = ".*"$', f'seed = "{seed}"', worlds, count=1)
-    if n != 1:
-        raise RuntimeError(f"no root `seed = \"...\"` line in {point.id}'s worlds.toml")
-    (config / "worlds.toml").write_text(worlds)
-    server = (point.bin_dir / "config.toml").read_text()
-    server = re.sub(r"(?m)^server_port = \d+$", f"server_port = {BENCH_PORT}", server)
-    (config / "config.toml").write_text(server)
+class Driver:
+    """How to start one server's pregen of `settings.size`² chunks and read its result."""
+
+    name = "Steel"
+
+    def __init__(self, point: Point):
+        self.point = point
+
+    def setup(self, run_dir: Path, settings: Settings) -> tuple[list[str], dict[str, str]]:
+        """Write the server's config into the empty `run_dir`; return its argv and environment."""
+        raise NotImplementedError
+
+    def ready(self, line: str) -> bool:
+        """True on the log line where the pregen starts (or should be started)."""
+        raise NotImplementedError
+
+    def begin(self, proc: subprocess.Popen, settings: Settings) -> None:
+        """Start the pregen; Steel's starts by itself."""
+
+    def finished(self, line: str | None, proc: subprocess.Popen, settings: Settings) -> dict | None:
+        """{"chunks", "secs", "cps"} once the pregen is done; called per log line and about 10× a second
+        (`line` None). May add "cpu_secs" when the end is known only after the fact."""
+        raise NotImplementedError
+
+
+class SteelDriver(Driver):
+    START_RE = re.compile(r"Preparing spawn area: (\d+) chunks")
+    DONE_RE = re.compile(r"Spawn area prepared: (\d+) chunks in ([\d.]+)s \(([\d.]+) chunks/s\)")
+
+    def setup(self, run_dir, settings):
+        config = run_dir / "config"
+        config.mkdir()
+        worlds = (self.point.bin_dir / "worlds.toml").read_text()
+        worlds, n = re.subn(r'(?m)^seed = ".*"$', f'seed = "{settings.seed}"', worlds, count=1)
+        if n != 1:
+            raise RuntimeError(f"no root `seed = \"...\"` line in {self.point.id}'s worlds.toml")
+        (config / "worlds.toml").write_text(worlds)
+        server = (self.point.bin_dir / "config.toml").read_text()
+        server = re.sub(r"(?m)^server_port = \d+$", f"server_port = {BENCH_PORT}", server)
+        (config / "config.toml").write_text(server)
+        env = dict(os.environ, PREGEN_SIZE=str(settings.size), PREGEN_WINDOW_SIZE=str(settings.window), TERM="dumb")
+        if settings.world:
+            env["WORLD_IDENTIFIER"] = settings.world
+        return [str(self.point.binary)], env
+
+    def ready(self, line):
+        return bool(self.START_RE.search(line))
+
+    def finished(self, line, proc, settings):
+        if line and (m := self.DONE_RE.search(line)):
+            return {"chunks": int(m[1]), "secs": float(m[2]), "cps": float(m[3])}
+        return None
+
+
+def driver_for(point: Point) -> Driver:
+    if point.is_steel:
+        return SteelDriver(point)
+    import rivals  # imports this module
+
+    return rivals.RIVALS[point.kind].driver(point)
+
+
+def _read_lines(stream, out: queue.Queue) -> None:
+    for raw in stream:
+        out.put(raw)
+    out.put(None)
 
 
 def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> dict:
-    """Start the server, wait for the pregen log line, then kill it (the world is thrown away)."""
+    """Start the server, run one pregen, then kill it (the world is thrown away)."""
+    driver = driver_for(point)
     run_dir = Path(tmpfs) / "steel-cps-run"
-    prepare_run_dir(run_dir, point, settings.seed)
-    env = dict(os.environ, PREGEN_SIZE=str(settings.size), PREGEN_WINDOW_SIZE=str(settings.window), TERM="dumb")
-    if settings.world:
-        env["WORLD_IDENTIFIER"] = settings.world
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    run_dir.mkdir(parents=True)
+    argv, env = driver.setup(run_dir, settings)
     started = time.monotonic()
     proc = subprocess.Popen(
-        [str(point.binary)], cwd=run_dir, env=env, stdin=subprocess.PIPE,
+        argv, cwd=run_dir, env=env, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
     )
+    lines: queue.Queue = queue.Queue()
+    threading.Thread(target=_read_lines, args=(proc.stdout, lines), daemon=True).start()
     result, startup, cpu_at_start, background, tail = None, None, None, None, []
-    # Killing the process group closes stdout, which ends the read loop even if the
-    # server hangs without printing anything.
-    timed_out = threading.Event()
-    watchdog = threading.Timer(timeout, lambda: (timed_out.set(), _kill_group(proc)))
-    watchdog.start()
+    timed_out = exited = False
     try:
-        assert proc.stdout is not None
-        for raw in proc.stdout:
-            line = ANSI_RE.sub("", raw).rstrip()
-            tail = (tail + [line])[-40:]
-            if startup is None and START_RE.search(line):
-                startup = time.monotonic() - started
-                cpu_at_start = _cpu_secs(proc.pid)
-                background = Background(proc.pid)
-            if m := DONE_RE.search(line):
-                result = {"chunks": int(m[1]), "secs": float(m[2]), "cps": float(m[3])}
-                # Read before the kill: the process is still alive and idle here.
-                cpu_now, peak = _cpu_secs(proc.pid), _peak_mb(proc.pid)
-                if cpu_now is not None and cpu_at_start is not None:
-                    result["cpu_secs"] = round(cpu_now - cpu_at_start, 2)
-                if background is not None:
-                    others, top = background.finish(result.get("cpu_secs"))
-                    if others is not None:
-                        result["others_cores"] = round(others, 2)
-                        result["others_top"] = top
-                        result["noisy"] = others > BUSY_CORES
-                if peak is not None:
-                    result["peak_mb"] = round(peak, 1)
+        while result is None:
+            if time.monotonic() - started > timeout:
+                timed_out = True
                 break
+            try:
+                raw = lines.get(timeout=0.1)
+            except queue.Empty:
+                raw = ""
+            if raw is None:
+                exited = True
+                break
+            line = ANSI_RE.sub("", raw).rstrip() if raw else None
+            if line is not None:
+                tail = (tail + [line])[-40:]
+            if startup is None:
+                if line is None or not driver.ready(line):
+                    continue
+                startup = time.monotonic() - started
+                cpu_at_start = tree_cpu_secs(proc.pid)
+                background = Background(proc.pid)
+                driver.begin(proc, settings)
+            result = driver.finished(line, proc, settings)
+        if result is not None:
+            # Read before the kill: the server is still alive and idle here.
+            cpu_now, peak = tree_cpu_secs(proc.pid), tree_peak_mb(proc.pid)
+            if "cpu_secs" not in result and cpu_now is not None and cpu_at_start is not None:
+                result["cpu_secs"] = cpu_now - cpu_at_start
+            if "cpu_secs" in result:
+                result["cpu_secs"] = round(result["cpu_secs"], 2)
+            others, top = background.finish(result.get("cpu_secs"))
+            if others is not None:
+                result["others_cores"] = round(others, 2)
+                result["others_top"] = top
+                result["noisy"] = others > BUSY_CORES
+            if peak is not None:
+                result["peak_mb"] = round(peak, 1)
     finally:
-        watchdog.cancel()
-        _kill_group(proc)
+        _kill_tree(proc)
         proc.wait()
         shutil.rmtree(run_dir, ignore_errors=True)
     if result is None:
-        reason = f"timed out after {timeout:.0f}s" if timed_out.is_set() else f"exited with code {proc.returncode}"
-        raise RuntimeError(f"{reason} before 'Spawn area prepared'; last output:\n" + "\n".join(tail))
+        reason = f"timed out after {timeout:.0f}s" if timed_out else f"exited with code {proc.returncode}" if exited else "stopped"
+        raise RuntimeError(f"{driver.name}: {reason} before the pregen finished; last output:\n" + "\n".join(tail))
     result["format"] = RUN_FORMAT
     result["startup"] = round(startup or 0.0, 2)
     result["wall"] = round(time.monotonic() - started, 2)
@@ -264,7 +360,8 @@ class Calibration:
         return Anchor(t, lerp(a.cps, b.cps), lerp(a.overhead_secs, b.overhead_secs))
 
     def run_secs(self, point: Point, size: int) -> float:
-        anchor = self._anchor_at(point)
+        # Other servers aren't calibrated; the slower Steel anchor is a rough stand-in.
+        anchor = self._anchor_at(point) if point.is_steel else min(self.anchors, key=lambda a: a.cps)
         pregen = size * size / anchor.cps * size_penalty(size)
         return pregen + anchor.overhead_secs + cooldown_for(pregen)
 

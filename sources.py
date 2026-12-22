@@ -15,11 +15,11 @@ from common import CACHE_DIR, PRS_FILE, log
 
 OWNER_REPO = "Steel-Foundation/SteelMC"
 UPSTREAM = f"https://github.com/{OWNER_REPO}"
-API = f"https://api.github.com/repos/{OWNER_REPO}"
 CLONE = CACHE_DIR / "steel"  # private blobless clone of upstream
 TARGET_DIR = CACHE_DIR / "target"
 RELEASE_BIN_DIR = CACHE_DIR / "releases"
 COMMIT_BIN_DIR = CACHE_DIR / "commits"
+RIVAL_BIN_DIR = CACHE_DIR / "rivals"  # other servers (rivals.py)
 # The features Steel's release workflow builds with, so PR points match release points.
 RELEASE_FEATURES = "stand-alone,deadlock_detection"
 RELEASE_ASSET = "steel-linux"
@@ -37,20 +37,27 @@ EST_BUILD_SECS = 9 * 60
 class Point:
     """One thing to benchmark: a release binary or a PR commit built locally."""
 
-    id: str  # release tag, or full commit SHA
-    kind: str  # "release" | "commit"
+    id: str  # release tag, full commit SHA, or "<server>@<tag>" for other servers
+    kind: str  # "release" | "commit" | another server's key in rivals.RIVALS
     label: str
     sha: str
     date: str  # ISO commit date
     prs: list[int] = field(default_factory=list)  # CPS PRs first shipped here (releases)
     role: str = ""  # "before #N" / "after #N" (commits)
     asset_url: str = ""
+    mc: str = ""  # targeted Minecraft version, when known
+
+    @property
+    def is_steel(self) -> bool:
+        return self.kind in ("release", "commit")
 
     @property
     def bin_dir(self) -> Path:
         if self.kind == "release":
             return RELEASE_BIN_DIR / self.id
-        return COMMIT_BIN_DIR / self.sha
+        if self.kind == "commit":
+            return COMMIT_BIN_DIR / self.sha
+        return RIVAL_BIN_DIR / self.id.replace("@", "-").replace("+", "_")
 
     @property
     def binary(self) -> Path:
@@ -58,6 +65,8 @@ class Point:
 
     @property
     def ready(self) -> bool:
+        if not self.is_steel:
+            return (self.bin_dir / "READY").exists()  # written last by rivals.prepare
         return self.binary.exists() and (self.bin_dir / "worlds.toml").exists()
 
 
@@ -99,8 +108,8 @@ def _github_token() -> str | None:
     return proc.stdout.strip() or None
 
 
-def github(path: str):
-    req = urllib.request.Request(f"{API}{path}", headers={"Accept": "application/vnd.github+json", "User-Agent": "steel-cps-history"})
+def github(path: str, repo: str = OWNER_REPO):
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo}{path}", headers={"Accept": "application/vnd.github+json", "User-Agent": "steel-cps-history"})
     if token := _github_token():
         req.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -128,7 +137,8 @@ def releases() -> list[Point]:
             continue
         date = git("show", "-s", "--format=%cI", sha)
         points.append(Point(id=rel["tag_name"], kind="release", label=rel["tag_name"].split("+")[0],
-                            sha=sha, date=date, asset_url=asset["browser_download_url"]))
+                            sha=sha, date=date, asset_url=asset["browser_download_url"],
+                            mc=rel["tag_name"].partition("+mc")[2]))
     points.sort(key=lambda p: p.date)
     # Label each release with the CPS PRs it is the first to contain.
     for pr in pr_list:

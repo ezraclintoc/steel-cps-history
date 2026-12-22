@@ -116,10 +116,10 @@ def tui_screenshot(out: Path, releases: list[Point], commits: dict[str, list[Poi
     tui.Theme.init = classmethod(lambda cls: None)
     tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim = _ACCENT | curses.A_BOLD, _FOCUS | curses.A_BOLD, _AMBER, _DIM
     try:
-        # 7 releases spread by perf PRs, PRs set to "claimed", focus back on the first row.
-        keys = [curses.KEY_RIGHT, curses.KEY_RIGHT, curses.KEY_DOWN, curses.KEY_RIGHT, curses.KEY_DOWN,
-                curses.KEY_DOWN, curses.KEY_RIGHT, curses.KEY_UP, curses.KEY_UP, curses.KEY_UP, 10]
-        points = _Screen(keys, rows=23)
+        # 7 releases spread by perf PRs, PRs "claimed", compare with both, focus back on the first row.
+        R, L, U, D = curses.KEY_RIGHT, curses.KEY_LEFT, curses.KEY_UP, curses.KEY_DOWN
+        keys = [R, R, D, R, D, D, R, D, L, U, U, U, U, 10]
+        points = _Screen(keys, rows=24)
         choice = tui._points_screen(points, releases, commits)
         chosen = tui.pick_evenly(releases, choice.count, choice.spread)
         size = _Screen([10], rows=14)

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from common import PRS_FILE, SITE_DIR, TEMPLATE_FILE, link, load_results, log
+from rivals import RIVALS
 from runner import DEFAULT_SEED, DEFAULT_WINDOW, is_clean
 from screenshots import page_screenshot
 
@@ -72,6 +73,7 @@ def build_data(settings_key: str, results: dict | None = None) -> dict:
                     "release": release_of.get(pr["number"])})
 
     return {
+        "compare": _compare(releases, bucket, results),
         "settings": settings,
         # Only what the page shows; the OS string stays in results.json.
         "host": {k: v for k, v in results.get("hosts", {}).get(settings_key, {}).items() if k in ("cpu", "threads")},
@@ -82,6 +84,23 @@ def build_data(settings_key: str, results: dict | None = None) -> dict:
         "prs": prs,
         "generated": datetime.now(timezone.utc).isoformat(timespec="minutes"),
     }
+
+
+STEEL_METHOD = "PREGEN_SIZE at startup; chunks/s from its own log line"
+
+
+def _compare(releases: list[dict], bucket: dict, results: dict) -> list[dict]:
+    """The latest measured Steel release, then every other server measured at these settings."""
+    steel = next((r for r in reversed(releases) if r["median"] is not None), None)
+    others = sorted(({**p, **_measure(bucket[p["id"]])} for p in results.get("rivals", {}).values()
+                     if bucket.get(p["id"]) and p["kind"] in RIVALS), key=lambda p: (p["kind"], p["date"]))
+    if steel is None or not others:
+        return []
+    rows = [{**steel, "label": f"Steel {steel['label']}", "server": "Steel", "method": STEEL_METHOD}]
+    rows += [{**p, "server": RIVALS[p["kind"]].name, "method": RIVALS[p["kind"]].method} for p in others]
+    for row in rows:
+        row["vs_steel"] = _pct(steel["median"], row["median"])
+    return rows
 
 
 def settings_label(settings_key: str) -> str:

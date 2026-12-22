@@ -5,6 +5,7 @@ from __future__ import annotations
 import curses
 from dataclasses import dataclass
 
+from rivals import COMPARE_CHOICES
 from runner import Calibration
 from sources import EST_BUILD_SECS, PR_SCOPES, SPREADS, Point, pick_evenly, shipped_perf_prs, step_prs
 
@@ -12,6 +13,12 @@ MIN_SIZE, MAX_SIZE = 17, 301
 FIRST_RUN_TARGET_SECS = 60
 QUICK_MIN_SIZE = 33  # below this the dependency border dominates and runs are noisy
 BUDGET_MINUTES = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720]
+COMPARE_NOTES = {
+    "off": "Horizon and Pumpkin: their latest releases, same square and seed",
+    "horizon": "uses your own Minecraft files (official launcher or Prism), prepared once: ~1 min, ~1 GB",
+    "pumpkin": "a ~30 MB download; its pregen's end is read from its CPU use",
+    "both": "Horizon needs your own Minecraft files, prepared once: ~1 min, ~1 GB",
+}
 HELP = "↑↓ move · ←→ change · PgUp/PgDn big step · space toggle · enter continue · q quit"
 
 
@@ -25,6 +32,7 @@ class PointChoice:
     runs: int
     pr_scope: str  # one of sources.PR_SCOPES
     spread: str = "time"  # one of sources.SPREADS
+    compare: str = "off"  # one of rivals.COMPARE_CHOICES
 
 
 @dataclass
@@ -143,8 +151,8 @@ def _timeline(win, y: int, releases: list[Point], chosen: list[Point]) -> None:
 def _points_screen(stdscr, releases: list[Point], commits: dict[str, list[Point]]) -> PointChoice:
     curses.curs_set(0)
     Theme.init()
-    count, spread_i, runs, scope_i, focus = min(5, len(releases)), 0, 2, 0, 0
-    rows = 4
+    count, spread_i, runs, scope_i, compare_i, focus = min(5, len(releases)), 0, 2, 0, 0, 0
+    rows = 5
     total_prs = sum(len(prs) for prs in shipped_perf_prs(releases)[1:])
     while True:
         spread = SPREADS[spread_i]
@@ -169,23 +177,25 @@ def _points_screen(stdscr, releases: list[Point], commits: dict[str, list[Point]
             what = "PRs that reported a CPS gain" if scope == "claimed" else "every perf PR"
             pr_note = f"{what}: {len(commits[scope])} commits, {len(todo)} to build (~{duration(len(todo) * EST_BUILD_SECS)})"
         _row(stdscr, 11, focus == 3, "Individual PRs", f"◀ {scope} ▶", pr_note)
-        _put(stdscr, 13, 2, "Selected releases", curses.A_BOLD)
+        compare = COMPARE_CHOICES[compare_i]
+        _row(stdscr, 12, focus == 4, "Compare with", f"◀ {compare} ▶", COMPARE_NOTES[compare])
+        _put(stdscr, 14, 2, "Selected releases", curses.A_BOLD)
         x = 22
         for mark, attr, text in (("●", Theme.accent, "selected"), ("┼", Theme.amber, "ships a CPS PR"), ("·", Theme.dim, "other release")):
-            _put(stdscr, 13, x, mark, attr)
-            _put(stdscr, 13, x + 2, text, Theme.dim)
+            _put(stdscr, 14, x, mark, attr)
+            _put(stdscr, 14, x + 2, text, Theme.dim)
             x += len(text) + 6
         width = stdscr.getmaxyx()[1]
         for i, (p, prs) in enumerate(zip(chosen, steps)):
-            _put(stdscr, 14 + i, 4, f"{p.label:<10} {p.date[:10]}")
+            _put(stdscr, 15 + i, 4, f"{p.label:<10} {p.date[:10]}")
             if i == 0:
                 continue
-            _put(stdscr, 14 + i, 27, f"+{len(prs):<3}", Theme.dim)
+            _put(stdscr, 15 + i, 27, f"+{len(prs):<3}", Theme.dim)
             listed = " ".join(f"#{n}" for n in prs)
             room = width - 33
             if len(listed) > room:
                 listed = listed[:max(0, room - 1)].rsplit(" ", 1)[0] + " …"
-            _put(stdscr, 14 + i, 32, listed, Theme.amber)
+            _put(stdscr, 15 + i, 32, listed, Theme.amber)
         _put(stdscr, stdscr.getmaxyx()[0] - 1, 2, HELP, Theme.dim)
         stdscr.refresh()
 
@@ -199,7 +209,7 @@ def _points_screen(stdscr, releases: list[Point], commits: dict[str, list[Point]
         elif key in (curses.KEY_DOWN, ord("j"), 9):
             focus = (focus + 1) % rows
         elif key in (10, 13, curses.KEY_ENTER):
-            return PointChoice(count, runs, PR_SCOPES[scope_i], spread)
+            return PointChoice(count, runs, PR_SCOPES[scope_i], spread, compare)
         elif focus == 0 and sign:
             count = max(2, min(len(releases), count + sign * step))
         elif focus == 1 and (sign or key == ord(" ")):
@@ -208,6 +218,8 @@ def _points_screen(stdscr, releases: list[Point], commits: dict[str, list[Point]
             runs = max(1, min(10, runs + sign * step))
         elif focus == 3 and (sign or key == ord(" ")):
             scope_i = (scope_i + (sign or 1)) % len(PR_SCOPES)
+        elif focus == 4 and (sign or key == ord(" ")):
+            compare_i = (compare_i + (sign or 1)) % len(COMPARE_CHOICES)
 
 
 def _size_screen(stdscr, cal: Calibration, points: list[Point], runs: int, builds: int, done_at=None) -> SizeChoice:

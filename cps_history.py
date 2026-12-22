@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import render
+import rivals
 import screenshots
 import sources
 import tui
@@ -53,10 +54,11 @@ def on_battery() -> bool:
     return bool(supplies) and all(p.read_text().strip() == "0" for p in supplies)
 
 
-def record_metadata(results: dict, releases: list[Point], commits: list[Point]) -> None:
+def record_metadata(results: dict, releases: list[Point], commits: list[Point], others: list[Point]) -> None:
     """Store what render needs, so rendering works offline."""
     results["releases"] = [asdict(p) for p in releases]
     results["commits"] = {p.id: asdict(p) for p in commits} | results.get("commits", {})
+    results["rivals"] = results.get("rivals", {}) | {p.id: asdict(p) for p in others}
     prs = {}
     for pr in sources.load_prs():
         merge = sources.git("rev-parse", f"{pr['merge']}^{{commit}}")
@@ -71,6 +73,9 @@ def cmd_list(_args) -> None:
     print("PR commits (--prs all; --prs claimed keeps only PRs that reported a CPS gain):")
     for p in sources.pr_commits("all"):
         print(f"  {p.sha[:9]}  {p.date[:10]}  {'cached ' if p.ready else '       '} {p.role}")
+    print("Other servers (--compare), latest releases:")
+    for p in rivals.points("both"):
+        print(f"  {p.label:<16} {p.date[:10]}  {'cached ' if p.ready else '       '} Minecraft {p.mc}")
 
 
 MAX_NOISY_RETRIES = 2
@@ -164,8 +169,11 @@ def cmd_run(args) -> None:
         except tui.Cancelled:
             return
     else:
-        pick = tui.PointChoice(args.points, args.runs, args.prs, args.spread)
-    chosen = sources.pick_evenly(releases, pick.count, pick.spread) + commits[pick.pr_scope]
+        pick = tui.PointChoice(args.points, args.runs, args.prs, args.spread, args.compare)
+    if args.world and pick.compare != "off":
+        sys.exit("Comparisons with other servers use the Overworld only; drop --world or --compare.")
+    others = rivals.points(pick.compare)
+    chosen = sources.pick_evenly(releases, pick.count, pick.spread) + commits[pick.pr_scope] + others
     builds = sum(1 for p in chosen if p.kind == "commit" and not p.ready)
     latest = releases[-1]
 
@@ -193,7 +201,7 @@ def cmd_run(args) -> None:
 
     settings = Settings(size=size, window=args.window, seed=args.seed, world=args.world)
     results = load_results()
-    record_metadata(results, releases, commits["all"])
+    record_metadata(results, releases, commits["all"], others)
     results.setdefault("hosts", {})[settings.key] = host_info()
     results["last_settings"] = asdict(settings)
     bucket = results["runs"].setdefault(settings.key, {})
@@ -205,7 +213,10 @@ def cmd_run(args) -> None:
         ready = []
         for p in chosen:
             try:
-                sources.prepare(p)
+                if p.is_steel:
+                    sources.prepare(p)
+                else:
+                    rivals.prepare(p, args.minecraft_dir)
                 ready.append(p)
             except (RuntimeError, OSError) as err:
                 log(f"SKIP {p.label}: {err}")
@@ -266,6 +277,10 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=2, help="runs per point; the median is reported")
     parser.add_argument("--prs", nargs="?", const="claimed", default="off", choices=sources.PR_SCOPES,
                         help="also compile PRs before/after: 'claimed' (reported a CPS gain, default) or 'all'")
+    parser.add_argument("--compare", default="off", choices=rivals.COMPARE_CHOICES,
+                        help="also run the latest Horizon and/or Pumpkin release on the same square and seed")
+    parser.add_argument("--minecraft-dir",
+                        help="your launcher's game folder, if Horizon can't find your Minecraft install by itself")
     parser.add_argument("--size", type=int, help="PREGEN_SIZE, odd side length in chunks")
     parser.add_argument("--budget", type=int, help="minutes; pick the largest size that fits")
     parser.add_argument("--window", type=int, default=DEFAULT_WINDOW, help="PREGEN_WINDOW_SIZE")

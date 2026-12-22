@@ -18,10 +18,10 @@ import render
 from common import load_results
 from tui import Theme, _put
 
-TABS = ("Overview", "Steps", "Metrics", "Releases", "PRs")
+TABS = ("Overview", "Steps", "Metrics", "Releases", "PRs", "Compare")
 REPO = "https://github.com/Steel-Foundation/SteelMC"
 MIN_COLS, MIN_ROWS = 72, 20
-HELP = "1-5/tab: tabs · ←→ release · ↑↓ scroll · s settings · o browser · q quit"
+HELP = "1-6 tabs · ←→ release · ↑↓ scroll · s settings · o browser · q quit"
 METRIC_MIN_ROWS = 8  # one metric chart: title, labels row, 5 plot rows, months
 # (key, title, unit, digits, note); "cores" gets the thread count as its ceiling.
 METRICS = (
@@ -218,7 +218,7 @@ class Viewer:
             text = f" {i + 1} {name} "
             _put(win, 1, x, text, Theme.focus if i == self.tab else Theme.dim)
             x += len(text) + 1
-        body = (self.overview, self.steps, self.metrics, self.releases_table, self.prs_table)[self.tab]
+        body = (self.overview, self.steps, self.metrics, self.releases_table, self.prs_table, self.compare)[self.tab]
         body(win, 3, h - 2, w)
         _put(win, h - 1, 2, self.status or HELP, Theme.amber if self.status else Theme.dim)
         win.refresh()
@@ -355,6 +355,40 @@ class Viewer:
         p = prs[self.pr_i]
         _put(win, bottom - 2, 2, f"#{p['number']} {p['title']}", curses.A_BOLD)
         _put(win, bottom - 1, 2, f"{REPO}/pull/{p['number']}   reported: {p.get('reported') or '—'}", Theme.dim)
+
+    def compare(self, win, top: int, bottom: int, w: int) -> None:
+        rows = self.data.get("compare") or []
+        if not rows:
+            _put(win, top, 2, "No other server measured at these settings.", Theme.dim)
+            _put(win, top + 1, 2, "Run with --compare both, or pick one in the setup's Compare row.", Theme.dim)
+            return
+        label_w = max(len(r["label"]) for r in rows)
+        bar_w = max(10, min(50, w - label_w - 26))
+        top_value = max(r["median"] or 0 for r in rows) or 1
+        for k, r in enumerate(rows):
+            y = top + k
+            _put(win, y, 2, f"{r['label']:<{label_w}}")
+            eighths = round((r["median"] or 0) / top_value * bar_w * 8)
+            bar = "█" * (eighths // 8) + ("", "▏", "▎", "▍", "▌", "▋", "▊", "▉")[eighths % 8]
+            _put(win, y, 4 + label_w, bar, Theme.accent if r["server"] == "Steel" else Theme.amber)
+            vs = "" if r["server"] == "Steel" else f"  {_pct(r['vs_steel'])}"
+            _put(win, y, 5 + label_w + len(bar), f"{_num(r['median'], 1)}{vs}", Theme.dim)
+        y = top + len(rows) + 1
+        cols = (("Server", label_w, "<"), ("MC", 5, "<"), ("chunks/s", 9, ">"), ("/CPU-s", 7, ">"),
+                ("Peak MiB", 8, ">"), ("Start s", 7, ">"), ("Runs", 5, ">"))
+        self.table_header(win, y, cols, "")
+        for k, r in enumerate(rows):
+            m = r["metrics"]
+            runs = f"{len(r['runs'])}{'*' if r['noisy'] else ''}"
+            vals = (r["label"], r.get("mc") or "—", _num(r["median"], 1), _num(m["cps_per_cpu"], 1),
+                    _num(m["peak_mb"]), _num(m["startup"], 2), runs)
+            self.table_row(win, y + 1 + k, cols, vals, "", False)
+        y += len(rows) + 2
+        for r in rows:
+            if y >= bottom:
+                break
+            _put(win, y, 2, f"{r['server']}: {r['method']}"[:w - 4], Theme.dim)
+            y += 1
 
     def table_header(self, win, y: int, cols, last: str) -> None:
         x = 2

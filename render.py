@@ -86,7 +86,7 @@ def build_data(settings_key: str, results: dict | None = None) -> dict:
     }
 
 
-STEEL_METHOD = "PREGEN_SIZE at startup; chunks/s from its own log line"
+STEEL_METHOD = "PREGEN_SIZE at startup, before its game loop starts; chunks/s from its own log line"
 
 
 def _compare(releases: list[dict], bucket: dict, results: dict) -> list[dict]:
@@ -96,8 +96,14 @@ def _compare(releases: list[dict], bucket: dict, results: dict) -> list[dict]:
                      if bucket.get(p["id"]) and p["kind"] in RIVALS), key=lambda p: (p["kind"], p["date"]))
     if steel is None or not others:
         return []
-    rows = [{**steel, "label": f"Steel {steel['label']}", "server": "Steel", "method": STEEL_METHOD}]
-    rows += [{**p, "server": RIVALS[p["kind"]].name, "method": RIVALS[p["kind"]].method} for p in others]
+    rows = [{**steel, "label": f"Steel {steel['label']}", "server": "Steel", "short": "Steel", "method": STEEL_METHOD}]
+    for p in others:
+        if "ticking" not in p:  # recorded before the ticking option: those runs ticked
+            p.update(ticking=True, label=f"{p['label']} · ticking")
+        name = RIVALS[p["kind"]].name
+        game = "the game ticks during the pregen" if p["ticking"] else "game frozen with /tick freeze during the pregen"
+        rows.append({**p, "server": name, "short": f"{name} ticking" if p["ticking"] else name,
+                     "method": f"{RIVALS[p['kind']].method}; {game}"})
     for row in rows:
         row["vs_steel"] = _pct(steel["median"], row["median"])
     return rows

@@ -241,7 +241,7 @@ function marginLabels(svg, x, labels) {
 function otherLevels(svg, x0, x1, Y, value, format) {
   return OTHERS.filter(r => value(r) != null).map(r => {
     el("line", { class: "rival", x1: x0, x2: x1, y1: Y(value(r)), y2: Y(value(r)) }, svg);
-    return { y: Y(value(r)), text: `${r.server} ${format(value(r))}` };
+    return { y: Y(value(r)), text: `${r.short} ${format(value(r))}` };
   });
 }
 
@@ -507,7 +507,7 @@ document.getElementById("method").innerHTML = [
   `Runs are interleaved across points so thermal drift spreads evenly. Changes of about 1% are within run-to-run noise on a laptop; check the whiskers.`,
   `Background activity: before each run the tool waits for other programs to go quiet. During the pregen it measures the CPU everything else used (system-wide, from <code>/proc/stat</code>, minus the server and the tool). A run where others used more than 1.5 cores is marked noisy, redone, and left out of the medians.`,
   `Minecraft 26.3 changed vanilla worldgen itself, so the step at that line is a workload change. Feature work between releases (for example entity world spawning, #887) also moves the line.`,
-  ...((DATA.compare || []).length ? [`Other servers: Horizon runs its own <code>/pregen</code> of the same square, and its chunks/s comes from its own log line, like Steel's. Pumpkin has no pregen command and logs nothing when chunks finish, so the square is force-loaded with <code>/forceload</code> and the pregen ends when Pumpkin's CPU use falls back to idle; that end is accurate to about 0.1 s, so prefer larger sizes for Pumpkin. Startup is the time until each server starts (or accepts) the pregen. Pumpkin runs with its telemetry, Bedrock, query and LAN discovery turned off.`] : []),
+  ...((DATA.compare || []).length ? [`Other servers: Horizon runs its own <code>/pregen</code> of the same square, and its chunks/s comes from its own log line, like Steel's. Pumpkin has no pregen command and logs nothing when chunks finish, so the square is force-loaded with <code>/forceload</code> and the pregen ends when Pumpkin's CPU use falls back to idle; that end is accurate to about 0.1 s, so prefer larger sizes for Pumpkin. Steel's pregen runs before its game loop starts, so nothing ticks during it. Horizon and Pumpkin generate while their server runs; by default their game is frozen with <code>/tick freeze</code> first to match, and <code>--ticking on</code> lets it tick (entries marked “ticking”). Startup is the time until each server starts (or accepts) the pregen. Pumpkin runs with its telemetry, Bedrock, query and LAN discovery turned off.`] : []),
   `#947 optimizes End islands; the default world is the Overworld, so expect about 0% for it here.`,
 ].map(t => `<li>${t}</li>`).join("");
 

@@ -20,7 +20,7 @@ import re
 import subprocess
 import tarfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -29,6 +29,10 @@ from runner import BENCH_PORT, Driver, Settings, tree_cpu_secs
 from sources import Point, github
 
 COMPARE_CHOICES = ("off", "horizon", "pumpkin", "both")
+# Whether other servers' games tick during the pregen. Steel's pregen always runs before its game
+# loop starts, so "off" (/tick freeze before the pregen) is the like-for-like default.
+TICKING_CHOICES = ("off", "on", "both")
+FROZEN_SUFFIX = "#frozen"
 
 
 def chosen(compare: str) -> list[str]:
@@ -302,8 +306,16 @@ RIVALS = {
 }
 
 
-def points(compare: str) -> list[Point]:
-    return [RIVALS[k].point() for k in chosen(compare)]
+def points(compare: str, ticking: str = "off") -> list[Point]:
+    """Latest release of each chosen server; with ticking "both", once frozen and once ticking."""
+    out = []
+    for key in chosen(compare):
+        p = RIVALS[key].point()
+        if ticking in ("off", "both"):
+            out.append(replace(p, id=p.id + FROZEN_SUFFIX, ticking=False))
+        if ticking in ("on", "both"):
+            out.append(replace(p, ticking=True, label=f"{p.label} · ticking"))
+    return out
 
 
 def prepare(point: Point, minecraft_dir: str | None = None) -> None:

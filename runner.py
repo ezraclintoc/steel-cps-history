@@ -7,6 +7,7 @@ import queue
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -37,6 +38,9 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # Every server answers /seed on its console: "Seed: 123" (Steel) or "Seed: [123]" (Horizon, Pumpkin).
 SEED_RE = re.compile(r"Seed: \[?(-?\d+)\]?")
 SEED_CHECK_SECS = 5.0
+FROZEN_RE = re.compile(r"game is frozen")  # /tick freeze's reply, in Horizon and Pumpkin
+FREEZE_CONFIRM_SECS = 5.0
+PORT_FREE_WAIT_SECS = 15.0  # a server just killed can hold the port for a moment
 # Points that didn't answer /seed this session (Steel before v0.17.1 reads console input only
 # from a terminal); they aren't asked again.
 _NO_SEED_ANSWER: set[str] = set()
@@ -297,6 +301,37 @@ def _check_seed(proc: subprocess.Popen, lines: queue.Queue, want: str) -> bool |
     return None
 
 
+def _wait_for_port(port: int) -> None:
+    """Wait until `port` can be bound on 127.0.0.1, as the next server will need it."""
+    deadline = time.monotonic() + PORT_FREE_WAIT_SECS
+    while time.monotonic() < deadline:
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return
+            except OSError:
+                pass
+        common.sleep(0.2)
+
+
+def _freeze(proc: subprocess.Popen, lines: queue.Queue) -> None:
+    """/tick freeze, and wait for the server to confirm it."""
+    proc.stdin.write("tick freeze\n")
+    proc.stdin.flush()
+    deadline = time.monotonic() + FREEZE_CONFIRM_SECS
+    while time.monotonic() < deadline:
+        common.poll()
+        try:
+            raw = lines.get(timeout=0.1)
+        except queue.Empty:
+            continue
+        if raw is None:
+            break
+        if FROZEN_RE.search(raw):
+            return
+    raise RuntimeError("didn't confirm /tick freeze")
+
+
 def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> dict:
     """Start the server, run one pregen, then kill it (the world is thrown away)."""
     driver = driver_for(point)
@@ -305,6 +340,7 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True)
     argv, env = driver.setup(run_dir, settings)
+    _wait_for_port(BENCH_PORT)
     started = time.monotonic()
     proc = subprocess.Popen(
         argv, cwd=run_dir, env=env, stdin=subprocess.PIPE,
@@ -335,6 +371,8 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
                 if line is None or not driver.ready(line):
                     continue
                 startup = time.monotonic() - started
+                if point.ticking is False:
+                    _freeze(proc, lines)
                 cpu_at_start = tree_cpu_secs(proc.pid)
                 background = Background(proc.pid)
                 driver.begin(proc, settings)

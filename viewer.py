@@ -266,7 +266,7 @@ class Viewer:
         extra = [(_ts(c["date"]), c["median"]) for c in self.data["commits"]]
         chart(win, top + 3, 2, w - 4, bottom - top - 5, points, self.t0, self.t1,
               [(_ts(self.data["parity"]["date"]), f"parity #{self.data['parity']['pr']}")] + self.refs,
-              self.sel, 0, extra=extra, levels=[(r["median"], r["server"]) for r in self.others])
+              self.sel, 0, extra=extra, levels=[(r["median"], r["short"]) for r in self.others])
         self.release_detail(win, bottom - 1)
 
     def release_detail(self, win, y: int) -> None:
@@ -337,7 +337,7 @@ class Viewer:
                 continue
             chart(win, y + 1, x, cell_w - 2, cell_h - 2, pts, self.t0, self.t1, self.refs, self.sel, digits,
                   ceiling=threads if key == "cores" else None,
-                  levels=[(r["metrics"].get(key), r["server"]) for r in self.others])
+                  levels=[(r["metrics"].get(key), r["short"]) for r in self.others])
         self.release_detail(win, bottom - 1)
 
     def releases_table(self, win, top: int, bottom: int, w: int) -> None:

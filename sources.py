@@ -48,6 +48,7 @@ class Point:
     role: str = ""  # "before #N" / "after #N" (commits)
     asset_url: str = ""
     mc: str = ""  # targeted Minecraft version, when known
+    ticking: bool | None = None  # other servers: whether their game ticks during the pregen
 
     @property
     def is_steel(self) -> bool:
@@ -59,7 +60,8 @@ class Point:
             return RELEASE_BIN_DIR / self.id
         if self.kind == "commit":
             return COMMIT_BIN_DIR / self.sha
-        return RIVAL_BIN_DIR / self.id.replace("@", "-").replace("+", "_")
+        # Both ticking variants of a server share its files.
+        return RIVAL_BIN_DIR / self.id.split("#")[0].replace("@", "-").replace("+", "_")
 
     @property
     def binary(self) -> Path:

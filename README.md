@@ -45,7 +45,8 @@ The interactive flow:
    amount of perf work (PRs that ship together in one release can't be split). **Individual PRs** compiles PRs from `prs.json` at their
    merge commit and its parent: `off` (default), `claimed` (the 8 PRs that reported a CPS
    gain, about 2 h of builds) or `all` (every perf PR, about 5 h). **Compare with** adds the
-   latest Horizon and/or Pumpkin release (see [Other servers](#other-servers)).
+   latest Horizon and/or Pumpkin release, and **Others tick** whether their game ticks while
+   they generate (see [Other servers](#other-servers)).
 2. **Calibration**: the oldest and latest selected releases run once at 33×33 (a few seconds).
 3. **Size**: pick a region size, or a time budget and get the largest size that fits. The
    default is the largest size that finishes in about a minute (never below 33×33).
@@ -127,6 +128,27 @@ dotted level, so you can see when Steel passed it.
   to about 0.1 s, so use 101×101 or larger for Pumpkin. Its binary is checked against the
   release's SHA-256. It runs with telemetry, Bedrock, query and LAN discovery off, on
   127.0.0.1 only.
+
+**Ticking during the pregen.** Steel's pregen runs at startup, before its game loop starts, so
+nothing ticks while it generates. Horizon and Pumpkin generate while their server is running.
+`--ticking` (the setup's **Others tick** row) chooses what they do meanwhile:
+
+- `off` (default): the tool sends `/tick freeze` before their pregen and waits for them to
+  confirm it, so like Steel they only generate.
+- `on`: their game keeps ticking; with no players online that's the force-loaded chunks and
+  little else. These entries are labelled "ticking".
+- `both`: each server twice, once each way.
+
+Freezing barely changes the speed. On the i5-12500H at 99×99 (`--ticking both`, three runs
+each, none noisy), frozen against ticking medians were 494 vs 490 chunks/s for Horizon and
+538 vs 537 for Pumpkin: under 1%. Ticking costs Pumpkin about 2% more CPU per chunk, but it
+uses only about 8 of the 16 threads while generating, so the tick work runs on spare cores. Afterwards Pumpkin idles at about 0.85
+cores while ticking and 0 when frozen. Horizon idles at about 1 core either way, so its idle
+load isn't the game tick. Runs recorded before this option ticked, and are labelled that way.
+
+Pumpkin's end, found from its CPU use, was checked on disk. After the pregen the world was saved
+in Anvil format and every one of the 10,201 chunks (101×101) had reached full status, in all
+five runs checked, frozen and ticking.
 
 Each server targets its own Minecraft version (Steel 26.3, Horizon 26.3, Pumpkin 26.4 at the
 time of writing), and each counts the border ring it needs around the square its own way, so

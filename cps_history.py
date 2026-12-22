@@ -175,10 +175,10 @@ def cmd_run(args) -> None:
         except tui.Cancelled:
             return
     else:
-        pick = tui.PointChoice(args.points, args.runs, args.prs, args.spread, args.compare)
+        pick = tui.PointChoice(args.points, args.runs, args.prs, args.spread, args.compare, args.ticking)
     if args.world and pick.compare != "off":
         sys.exit("Comparisons with other servers use the Overworld only; drop --world or --compare.")
-    others = rivals.points(pick.compare)
+    others = rivals.points(pick.compare, pick.ticking)
     chosen = sources.pick_evenly(releases, pick.count, pick.spread) + commits[pick.pr_scope] + others
     builds = sum(1 for p in chosen if p.kind == "commit" and not p.ready)
     latest = releases[-1]
@@ -293,6 +293,8 @@ def main() -> None:
                         help="also compile PRs before/after: 'claimed' (reported a CPS gain, default) or 'all'")
     parser.add_argument("--compare", default="off", choices=rivals.COMPARE_CHOICES,
                         help="also run the latest Horizon and/or Pumpkin release on the same square and seed")
+    parser.add_argument("--ticking", default="off", choices=rivals.TICKING_CHOICES,
+                        help="other servers: freeze their game during the pregen like Steel's (off), let it tick (on), or both")
     parser.add_argument("--minecraft-dir",
                         help="your launcher's game folder, if Horizon can't find your Minecraft install by itself")
     parser.add_argument("--size", type=int, help="PREGEN_SIZE, odd side length in chunks")

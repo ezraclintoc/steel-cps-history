@@ -66,9 +66,15 @@ Your results go to `results.json` and `site/index.html`, both gitignored. Images
   under the main one. Runs from before CPU and memory were recorded are kept for chunks/s
   but don't count toward resuming, so the next run tops them up.
 - `results.json` is keyed by settings, so runs at different sizes sit side by side.
-- Before each run it samples what other processes use for a second. Above 1.5 cores (a
-  compile, a game) it names the busiest ones and waits up to `--idle-wait` seconds (default
-  120, `0` to skip), then runs anyway and records how busy the machine was.
+- Background activity is handled twice:
+  - Before each run it samples what other processes use for a second. Above 1.5 cores (a
+    compile, a game) it names the busiest and waits up to `--idle-wait` seconds (default
+    120, `0` to skip).
+  - During each pregen it measures the CPU everything else used: system-wide from
+    `/proc/stat`, minus the server and the tool, so processes that start and exit mid-run
+    (like a cargo build's `rustc`) still count. Above 1.5 cores the run is marked noisy and
+    redone, up to twice. Noisy runs stay in `results.json` but are left out of medians and
+    don't count toward resuming; the page and the viewer show how many were dropped.
 - A run that doesn't finish within `--timeout` (default 900 s) is killed and recorded as failed.
 - Refuses to run on battery unless `--allow-battery` is given.
 

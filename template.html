@@ -50,7 +50,7 @@ body.viz-root {
 main { max-width: 1040px; margin: 0 auto; padding: 40px 24px 64px; }
 h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; letter-spacing: -0.01em; }
 h2 { font-size: 17px; margin: 44px 0 4px; }
-.sub, .note { color: var(--text-secondary); }
+.sub, .note, .muted { color: var(--text-secondary); }
 .sub { margin: 0; }
 .note { font-size: 13px; margin: 4px 0 12px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 28px 0 0; }
@@ -278,7 +278,8 @@ function drawTime() {
     const head = best.kind === "release" ? `${esc(best.label)} release` : `${esc(best.label)} · ${esc(best.role)}`;
     const extra = best.kind === "release" && best.prs.length ? `<div>First ships ${best.prs.map(n => "#" + n).join(", ")}</div>` : "";
     showTip(host, `<div class="t-title">${fmt(best.median, 1)} chunks/s</div><div>${head}</div>${extra}` +
-      `<div class="t-muted">${day(best.date)} · runs: ${best.runs.map(v => fmt(v, 1)).join(", ")}</div>`,
+      `<div class="t-muted">${day(best.date)} · runs: ${best.runs.map(v => fmt(v, 1)).join(", ")}` +
+      `${best.noisy ? ` · ${best.noisy} noisy run${best.noisy > 1 ? "s" : ""} left out` : ""}</div>`,
       X(best) * box.width / W, Y(best.median) * box.height / H);
   });
   hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
@@ -424,7 +425,7 @@ function drawTables() {
       <td><a href="${REPO}/releases/tag/${encodeURIComponent(r.id)}">${esc(r.label)}</a></td>
       <td class="num">${day(r.date)}</td><td class="num">${fmt(r.median, 1)}</td>
       <td class="num">${fmt(r.metrics.cps_per_cpu, 1)}</td><td class="num">${fmt(r.metrics.peak_mb)}</td><td class="num">${fmt(r.metrics.startup, 2)}</td>
-      <td class="num">${r.runs.length || "—"}</td><td>${prLinks(r.prs)}</td></tr>`).join("")}</tbody></table>`;
+      <td class="num" title="${r.noisy ? r.noisy + " noisy run(s) left out" : ""}">${r.runs.length || "—"}${r.noisy ? ` <span class="muted">+${r.noisy} noisy</span>` : ""}</td><td>${prLinks(r.prs)}</td></tr>`).join("")}</tbody></table>`;
   document.getElementById("table-prs").innerHTML = `<table>
     <thead><tr><th>PR</th><th>Title</th><th>Claim</th><th>Shipped in</th><th class="num">Before</th><th class="num">After</th><th class="num">Measured</th><th>Reported in PR</th></tr></thead>
     <tbody>${DATA.prs.map(p => `<tr class="${isMilestone(p) ? "milestone" : ""}">
@@ -439,6 +440,7 @@ document.getElementById("method").innerHTML = [
   `Chunks/s comes from the server's own <code>Spawn area prepared</code> log line: a fresh ${size}×${size} pregen, <code>PREGEN_WINDOW_SIZE=${esc(s.window)}</code>, worlds on tmpfs, startup excluded. The seed matches the steelmc.dev benchmark page.`,
   `CPU time and peak memory come from <code>/proc</code> for the server process (all threads). CPU time is counted from the start of pregen to its end; peak memory covers the whole run.`,
   `Runs are interleaved across points so thermal drift spreads evenly. Changes of about 1% are within run-to-run noise on a laptop; check the whiskers.`,
+  `Background activity: before each run the tool waits for other programs to go quiet. During the pregen it measures the CPU everything else used (system-wide, from <code>/proc/stat</code>, minus the server and the tool). A run where others used more than 1.5 cores is marked noisy, redone, and left out of the medians.`,
   `Minecraft 26.3 changed vanilla worldgen itself, so the step at that line is a workload change. Feature work between releases (for example entity world spawning, #887) also moves the line.`,
   `#947 optimizes End islands; the default world is the Overworld, so expect about 0% for it here.`,
 ].map(t => `<li>${t}</li>`).join("");

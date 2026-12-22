@@ -29,7 +29,7 @@ LARGE_SIZE_RAMP = 50  # sizes over which the penalty phases in
 MAX_COOLDOWN_SECS = 10.0
 
 # Bumped when runs start recording new fields; older runs don't count toward resuming.
-# 2: cpu_secs and peak_mb.
+# 2: cpu_secs and peak_mb. (others_cores, added later, is optional: runs without it count as clean.)
 RUN_FORMAT = 2
 START_RE = re.compile(r"Preparing spawn area: (\d+) chunks")
 DONE_RE = re.compile(r"Spawn area prepared: (\d+) chunks in ([\d.]+)s \(([\d.]+) chunks/s\)")
@@ -90,6 +90,57 @@ def busy_cores(sample_secs: float = 1.0) -> tuple[float, list[tuple[str, float]]
     return sum(per_name.values()), [(n, c) for n, c in top[:3] if c >= 0.1]
 
 
+def _system_busy_secs() -> float | None:
+    """CPU seconds all cores have spent busy since boot (idle and iowait excluded).
+
+    System-wide, so it includes processes that started and exited in between, like the
+    rustc processes of a cargo build.
+    """
+    try:
+        fields = [int(v) for v in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:]]
+    except (OSError, ValueError):
+        return None
+    user, nice, system, _idle, _iowait, irq, softirq, steal = fields[:8]  # guest time is inside user/nice
+    return (user + nice + system + irq + softirq + steal) / os.sysconf("SC_CLK_TCK")
+
+
+def _own_cpu_secs() -> float:
+    t = os.times()
+    return t.user + t.system
+
+
+class Background:
+    """CPU used by everything except the server and this tool, over one pregen."""
+
+    def __init__(self, server_pid: int):
+        self.server_pid = server_pid
+        self.procs, self.system, self.own = _process_cpu(), _system_busy_secs(), _own_cpu_secs()
+        self.started = time.monotonic()
+
+    def finish(self, server_cpu_secs: float | None) -> tuple[float | None, list[tuple[str, float]]]:
+        """(cores used by others, busiest others by name) since construction."""
+        elapsed = time.monotonic() - self.started
+        system, own, procs = _system_busy_secs(), _own_cpu_secs(), _process_cpu()
+        if system is None or self.system is None or server_cpu_secs is None or elapsed <= 0:
+            return None, []
+        others = (system - self.system - server_cpu_secs - (own - self.own)) / elapsed
+        # Names only cover processes still alive at the end; the total above covers all.
+        tick = os.sysconf("SC_CLK_TCK")
+        per_name: dict[str, float] = {}
+        for pid, (name, ticks) in procs.items():
+            if pid in (self.server_pid, os.getpid()):
+                continue
+            used = ticks - self.procs[pid][1] if pid in self.procs else ticks
+            per_name[name] = per_name.get(name, 0.0) + used / tick / elapsed
+        top = sorted(per_name.items(), key=lambda kv: -kv[1])[:3]
+        return max(0.0, others), [(n, round(c, 2)) for n, c in top if c >= 0.1]
+
+
+def is_clean(run: dict) -> bool:
+    """False for runs where other programs used more than BUSY_CORES during the pregen."""
+    return not run.get("noisy")
+
+
 def _kill_group(proc: subprocess.Popen) -> None:
     if proc.poll() is None:
         try:
@@ -137,7 +188,7 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
         [str(point.binary)], cwd=run_dir, env=env, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
     )
-    result, startup, cpu_at_start, tail = None, None, None, []
+    result, startup, cpu_at_start, background, tail = None, None, None, None, []
     # Killing the process group closes stdout, which ends the read loop even if the
     # server hangs without printing anything.
     timed_out = threading.Event()
@@ -151,12 +202,19 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
             if startup is None and START_RE.search(line):
                 startup = time.monotonic() - started
                 cpu_at_start = _cpu_secs(proc.pid)
+                background = Background(proc.pid)
             if m := DONE_RE.search(line):
                 result = {"chunks": int(m[1]), "secs": float(m[2]), "cps": float(m[3])}
                 # Read before the kill: the process is still alive and idle here.
                 cpu_now, peak = _cpu_secs(proc.pid), _peak_mb(proc.pid)
                 if cpu_now is not None and cpu_at_start is not None:
                     result["cpu_secs"] = round(cpu_now - cpu_at_start, 2)
+                if background is not None:
+                    others, top = background.finish(result.get("cpu_secs"))
+                    if others is not None:
+                        result["others_cores"] = round(others, 2)
+                        result["others_top"] = top
+                        result["noisy"] = others > BUSY_CORES
                 if peak is not None:
                     result["peak_mb"] = round(peak, 1)
                 break

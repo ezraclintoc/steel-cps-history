@@ -330,12 +330,14 @@ class Viewer:
         for k, r in enumerate(rel[self.scroll:self.scroll + visible]):
             m = r["metrics"]
             vals = (r["label"], r["date"][:10], _num(r["median"], 1), _num(m.get("cps_per_cpu"), 1),
-                    _num(m.get("peak_mb")), _num(m.get("startup"), 2), str(len(r["runs"]) or "—"))
+                    _num(m.get("peak_mb")), _num(m.get("startup"), 2),
+                    f"{len(r['runs']) or '—'}" + ("*" if r.get("noisy") else ""))
             focused = r["id"] == self.sel
             self.table_row(win, top + 1 + k, cols, vals, " ".join(f"#{n}" for n in r["prs"]), focused)
         r = self.release(self.sel)
         if r and r["runs"]:
-            _put(win, bottom - 1, 2, f"{r['label']} runs: " + " · ".join(_num(v, 1) for v in r["runs"]) + " chunks/s", Theme.dim)
+            noisy = f"   (* {r['noisy']} noisy run{'s' if r['noisy'] > 1 else ''} left out)" if r.get("noisy") else ""
+            _put(win, bottom - 1, 2, f"{r['label']} runs: " + " · ".join(_num(v, 1) for v in r["runs"]) + " chunks/s" + noisy, Theme.dim)
 
     def prs_table(self, win, top: int, bottom: int, w: int) -> None:
         cols = (("PR", 6, "<"), ("Claim", 13, "<"), ("Shipped in", 11, "<"), ("Measured", 9, ">"), ("Reported", 22, "<"))

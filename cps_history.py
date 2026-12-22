@@ -31,7 +31,8 @@ import sources
 import tui
 from common import EXAMPLE_DIR, RESULTS_FILE, link, load_results, log, save_results
 import viewer
-from runner import BUSY_CORES, DEFAULT_SEED, DEFAULT_WINDOW, RUN_FORMAT, Settings, busy_cores, calibrate, cooldown_for, run_once
+from runner import (BUSY_CORES, DEFAULT_SEED, DEFAULT_WINDOW, RUN_FORMAT, Settings, busy_cores, calibrate,
+                    cooldown_for, is_clean, run_once)
 from sources import Point
 
 
@@ -71,13 +72,16 @@ def cmd_list(_args) -> None:
         print(f"  {p.sha[:9]}  {p.date[:10]}  {'cached ' if p.ready else '       '} {p.role}")
 
 
+MAX_NOISY_RETRIES = 2
+
+
 def done_at(args):
     """size -> {point id: current-format runs already recorded}, for resume-aware estimates."""
     runs = load_results().get("runs", {})
 
     def done(size: int) -> dict[str, int]:
         bucket = runs.get(Settings(size=size, window=args.window, seed=args.seed, world=args.world).key, {})
-        return {pid: sum(r.get("format", 1) >= RUN_FORMAT for r in rs) for pid, rs in bucket.items()}
+        return {pid: sum(counts_toward_resume(r) for r in rs) for pid, rs in bucket.items()}
 
     return done
 
@@ -99,6 +103,46 @@ def wait_for_idle(max_wait: float) -> float:
     elif warned:
         log("machine idle again")
     return busy
+
+
+def counts_toward_resume(run: dict) -> bool:
+    return run.get("format", 1) >= RUN_FORMAT and is_clean(run)
+
+
+def measure_point(p: Point, tag: str, settings: Settings, args, results: dict, bucket: dict, failed: dict) -> None:
+    """One run of `p`, redone up to MAX_NOISY_RETRIES times while other programs make it noisy.
+
+    Noisy runs stay in results.json (flagged) but are left out of medians and resuming.
+    """
+    for attempt in range(MAX_NOISY_RETRIES + 1):
+        busy = wait_for_idle(args.idle_wait) if args.idle_wait > 0 else None
+        try:
+            run = run_once(p, settings, args.tmpfs, args.timeout)
+        except RuntimeError as err:
+            log(f"run failed for {p.label}: {err}")
+            failed[p.id] = str(err)
+            save_results(results)
+            return
+        if busy is not None:
+            run["busy_cores"] = round(busy, 2)
+        run["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        bucket.setdefault(p.id, []).append(run)
+        failed.pop(p.id, None)
+        save_results(results)
+        extra = "".join([
+            f", {run['cpu_secs'] / run['secs']:.1f} cores" if run.get("cpu_secs") else "",
+            f", {run['peak_mb']:,.0f} MiB peak" if run.get("peak_mb") else "",
+        ])
+        log(f"{tag} {p.label:<10} {p.date[:10]}: {run['cps']:8.1f} chunks/s ({run['secs']:.2f}s{extra})")
+        time.sleep(cooldown_for(run["secs"]))
+        if is_clean(run):
+            return
+        names = ", ".join(f"{n} {c:.1f}" for n, c in run.get("others_top", [])) or "short-lived processes"
+        what = f"other programs used {run['others_cores']:.1f} cores during that run ({names})"
+        if attempt < MAX_NOISY_RETRIES:
+            log(f"  noisy: {what}; redoing it")
+        else:
+            log(f"  noisy: {what}; gave up after {MAX_NOISY_RETRIES + 1} tries, kept out of the median")
 
 
 def cmd_run(args) -> None:
@@ -169,28 +213,9 @@ def cmd_run(args) -> None:
     started = time.monotonic()
     for pass_no in range(1, pick.runs + 1):
         for p in ready:
-            if sum(r.get("format", 1) >= RUN_FORMAT for r in bucket.get(p.id, [])) >= pass_no:
+            if sum(counts_toward_resume(r) for r in bucket.get(p.id, [])) >= pass_no:
                 continue
-            busy = wait_for_idle(args.idle_wait) if args.idle_wait > 0 else None
-            try:
-                run = run_once(p, settings, args.tmpfs, args.timeout)
-                if busy is not None:
-                    run["busy_cores"] = round(busy, 2)
-            except RuntimeError as err:
-                log(f"run failed for {p.label}: {err}")
-                failed[p.id] = str(err)
-                save_results(results)
-                continue
-            run["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            bucket.setdefault(p.id, []).append(run)
-            failed.pop(p.id, None)
-            save_results(results)
-            extra = "".join([
-                f", {run['cpu_secs'] / run['secs']:.1f} cores" if run.get("cpu_secs") else "",
-                f", {run['peak_mb']:,.0f} MiB peak" if run.get("peak_mb") else "",
-            ])
-            log(f"pass {pass_no}/{pick.runs} {p.label:<10} {p.date[:10]}: {run['cps']:8.1f} chunks/s ({run['secs']:.2f}s{extra})")
-            time.sleep(cooldown_for(run["secs"]))
+            measure_point(p, f"pass {pass_no}/{pick.runs}", settings, args, results, bucket, failed)
     log(f"benchmarking took {tui.duration(time.monotonic() - started)}; results in {link(RESULTS_FILE)}")
     render.render(settings.key)
     if interactive and sys.stdout.isatty():

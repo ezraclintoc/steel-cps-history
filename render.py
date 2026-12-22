@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from common import PRS_FILE, SITE_DIR, TEMPLATE_FILE, link, load_results, log
-from runner import DEFAULT_SEED, DEFAULT_WINDOW
+from runner import DEFAULT_SEED, DEFAULT_WINDOW, is_clean
 from screenshots import page_screenshot
 
 # Secondary metrics, each computed per run then reduced to a median per point. Runs from
@@ -21,13 +21,16 @@ METRICS = {
 }
 
 
-def _measure(runs: list[dict]) -> dict:
+def _measure(all_runs: list[dict]) -> dict:
+    # Runs where other programs were busy during the pregen don't count.
+    runs = [r for r in all_runs if is_clean(r)]
     cps = [r["cps"] for r in runs]
     metrics = {}
     for name, value in METRICS.items():
         vals = [v for v in map(value, runs) if v is not None]
         metrics[name] = statistics.median(vals) if vals else None
-    return {"runs": cps, "median": statistics.median(cps) if cps else None, "metrics": metrics}
+    return {"runs": cps, "median": statistics.median(cps) if cps else None, "metrics": metrics,
+            "noisy": len(all_runs) - len(runs)}
 
 
 def _pct(before, after):

@@ -6,7 +6,7 @@ import curses
 from dataclasses import dataclass
 
 from runner import Calibration
-from sources import EST_BUILD_SECS, PR_SCOPES, Point, pick_evenly
+from sources import EST_BUILD_SECS, PR_SCOPES, SPREADS, Point, pick_evenly, shipped_perf_prs, step_prs
 
 MIN_SIZE, MAX_SIZE = 17, 301
 FIRST_RUN_TARGET_SECS = 60
@@ -24,6 +24,7 @@ class PointChoice:
     count: int
     runs: int
     pr_scope: str  # one of sources.PR_SCOPES
+    spread: str = "time"  # one of sources.SPREADS
 
 
 @dataclass
@@ -142,15 +143,24 @@ def _timeline(win, y: int, releases: list[Point], chosen: list[Point]) -> None:
 def _points_screen(stdscr, releases: list[Point], commits: dict[str, list[Point]]) -> PointChoice:
     curses.curs_set(0)
     Theme.init()
-    count, runs, scope_i, focus = min(5, len(releases)), 2, 0, 0
+    count, spread_i, runs, scope_i, focus = min(5, len(releases)), 0, 2, 0, 0
+    rows = 4
+    total_prs = sum(len(prs) for prs in shipped_perf_prs(releases)[1:])
     while True:
-        chosen = pick_evenly(releases, count)
+        spread = SPREADS[spread_i]
+        chosen = pick_evenly(releases, count, spread)
+        steps = step_prs(releases, chosen)
         stdscr.erase()
         _put(stdscr, 1, 2, "SteelMC worldgen CPS history", Theme.accent)
         _put(stdscr, 2, 2, "From the first release after vanilla worldgen parity to the latest release.", Theme.dim)
         _timeline(stdscr, 4, releases, chosen)
-        _row(stdscr, 8, focus == 0, "Data points", f"◀ {count} / {len(releases)} releases ▶", "spread evenly over time; first and latest always included")
-        _row(stdscr, 9, focus == 1, "Runs per point", f"◀ {runs} ▶", "median is reported")
+        _row(stdscr, 8, focus == 0, "Data points", f"◀ {count} / {len(releases)} releases ▶", "first and latest always included")
+        if spread == "time":
+            spread_note = "even gaps in time"
+        else:
+            spread_note = f"about {total_prs / max(1, count - 1):.1f} perf PRs per step ({total_prs} shipped after {releases[0].label})"
+        _row(stdscr, 9, focus == 1, "Spread", "◀ over time ▶" if spread == "time" else "◀ by perf PRs ▶", spread_note)
+        _row(stdscr, 10, focus == 2, "Runs per point", f"◀ {runs} ▶", "median is reported")
         scope = PR_SCOPES[scope_i]
         if scope == "off":
             pr_note = "per-PR before/after needs local builds; releases need none"
@@ -158,16 +168,24 @@ def _points_screen(stdscr, releases: list[Point], commits: dict[str, list[Point]
             todo = [c for c in commits[scope] if not c.ready]
             what = "PRs that reported a CPS gain" if scope == "claimed" else "every perf PR"
             pr_note = f"{what}: {len(commits[scope])} commits, {len(todo)} to build (~{duration(len(todo) * EST_BUILD_SECS)})"
-        _row(stdscr, 10, focus == 2, "Individual PRs", f"◀ {scope} ▶", pr_note)
-        _put(stdscr, 12, 2, "Selected releases", curses.A_BOLD)
+        _row(stdscr, 11, focus == 3, "Individual PRs", f"◀ {scope} ▶", pr_note)
+        _put(stdscr, 13, 2, "Selected releases", curses.A_BOLD)
         x = 22
         for mark, attr, text in (("●", Theme.accent, "selected"), ("┼", Theme.amber, "ships a CPS PR"), ("·", Theme.dim, "other release")):
-            _put(stdscr, 12, x, mark, attr)
-            _put(stdscr, 12, x + 2, text, Theme.dim)
+            _put(stdscr, 13, x, mark, attr)
+            _put(stdscr, 13, x + 2, text, Theme.dim)
             x += len(text) + 6
-        for i, p in enumerate(chosen):
-            _put(stdscr, 13 + i, 4, f"{p.label:<10} {p.date[:10]}")
-            _put(stdscr, 13 + i, 27, " ".join(f"#{n}" for n in p.prs), Theme.amber)
+        width = stdscr.getmaxyx()[1]
+        for i, (p, prs) in enumerate(zip(chosen, steps)):
+            _put(stdscr, 14 + i, 4, f"{p.label:<10} {p.date[:10]}")
+            if i == 0:
+                continue
+            _put(stdscr, 14 + i, 27, f"+{len(prs):<3}", Theme.dim)
+            listed = " ".join(f"#{n}" for n in prs)
+            room = width - 33
+            if len(listed) > room:
+                listed = listed[:max(0, room - 1)].rsplit(" ", 1)[0] + " …"
+            _put(stdscr, 14 + i, 32, listed, Theme.amber)
         _put(stdscr, stdscr.getmaxyx()[0] - 1, 2, HELP, Theme.dim)
         stdscr.refresh()
 
@@ -177,16 +195,18 @@ def _points_screen(stdscr, releases: list[Point], commits: dict[str, list[Point]
         if key in (ord("q"), 27):
             raise Cancelled
         if key in (curses.KEY_UP, ord("k")):
-            focus = (focus - 1) % 3
+            focus = (focus - 1) % rows
         elif key in (curses.KEY_DOWN, ord("j"), 9):
-            focus = (focus + 1) % 3
+            focus = (focus + 1) % rows
         elif key in (10, 13, curses.KEY_ENTER):
-            return PointChoice(count, runs, PR_SCOPES[scope_i])
+            return PointChoice(count, runs, PR_SCOPES[scope_i], spread)
         elif focus == 0 and sign:
             count = max(2, min(len(releases), count + sign * step))
-        elif focus == 1 and sign:
+        elif focus == 1 and (sign or key == ord(" ")):
+            spread_i = (spread_i + (sign or 1)) % len(SPREADS)
+        elif focus == 2 and sign:
             runs = max(1, min(10, runs + sign * step))
-        elif focus == 2 and (sign or key == ord(" ")):
+        elif focus == 3 and (sign or key == ord(" ")):
             scope_i = (scope_i + (sign or 1)) % len(PR_SCOPES)
 
 

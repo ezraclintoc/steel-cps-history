@@ -34,7 +34,9 @@ python3 cps_history.py render --example   # refresh example/ and both README ima
 The interactive flow:
 
 1. **Data points**: how many releases between v0.10.0 (the first with `PREGEN_SIZE`) and the
-   latest, spread evenly in time. **Individual PRs** compiles PRs from `prs.json` at their
+   latest. **Spread** picks them evenly in time, or *by perf PRs*: about the same number of
+   `prs.json` PRs between each pair of neighbours, so each step in the chart covers a similar
+   amount of perf work (PRs that ship together in one release can't be split). **Individual PRs** compiles PRs from `prs.json` at their
    merge commit and its parent: `off` (default), `claimed` (the 8 PRs that reported a CPS
    gain, about 2 h of builds) or `all` (every perf PR, about 5 h).
 2. **Calibration**: the oldest and latest selected releases run once at 33×33 (a few seconds).
@@ -45,7 +47,9 @@ An interactive run ends in the results viewer. Its tabs are Overview, Steps, Met
 Releases and PRs (keys `1`–`5` or Tab). `←→` moves the selected release, `↑↓` scrolls, `s`
 switches between sizes you've measured, `o` opens the web page in your browser, `q` quits.
 
-Non-interactive: `--points 5 --runs 2 --size 51`, or `--points 21 --budget 30 --prs claimed`.
+Non-interactive: `--points 5 --runs 2 --size 51`, or `--points 21 --budget 30 --prs claimed`, or
+`--points 7 --spread prs --size 51`. Ctrl+C stops cleanly: finished runs are already saved, and
+the next run resumes from them.
 
 Your results go to `results.json` and `site/index.html`, both gitignored. Images
 (`--screenshots`, `--example`) need Chrome or Chromium.

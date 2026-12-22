@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import platform
+import signal
 import sys
 import time
 from dataclasses import asdict
@@ -163,8 +164,8 @@ def cmd_run(args) -> None:
         except tui.Cancelled:
             return
     else:
-        pick = tui.PointChoice(args.points, args.runs, args.prs)
-    chosen = sources.pick_evenly(releases, pick.count) + commits[pick.pr_scope]
+        pick = tui.PointChoice(args.points, args.runs, args.prs, args.spread)
+    chosen = sources.pick_evenly(releases, pick.count, pick.spread) + commits[pick.pr_scope]
     builds = sum(1 for p in chosen if p.kind == "commit" and not p.ready)
     latest = releases[-1]
 
@@ -200,22 +201,27 @@ def cmd_run(args) -> None:
     save_results(results)
     log(f"{len(chosen)} points × {pick.runs} runs at {size}×{size}")
 
-    ready = []
-    for p in chosen:
-        try:
-            sources.prepare(p)
-            ready.append(p)
-        except (RuntimeError, OSError) as err:
-            log(f"SKIP {p.label}: {err}")
-            failed[p.id] = str(err)
-            save_results(results)
+    try:
+        ready = []
+        for p in chosen:
+            try:
+                sources.prepare(p)
+                ready.append(p)
+            except (RuntimeError, OSError) as err:
+                log(f"SKIP {p.label}: {err}")
+                failed[p.id] = str(err)
+                save_results(results)
 
-    started = time.monotonic()
-    for pass_no in range(1, pick.runs + 1):
-        for p in ready:
-            if sum(counts_toward_resume(r) for r in bucket.get(p.id, [])) >= pass_no:
-                continue
-            measure_point(p, f"pass {pass_no}/{pick.runs}", settings, args, results, bucket, failed)
+        started = time.monotonic()
+        for pass_no in range(1, pick.runs + 1):
+            for p in ready:
+                if sum(counts_toward_resume(r) for r in bucket.get(p.id, [])) >= pass_no:
+                    continue
+                measure_point(p, f"pass {pass_no}/{pick.runs}", settings, args, results, bucket, failed)
+    except KeyboardInterrupt:
+        print(file=sys.stderr)  # end the "^C" line
+        log("interrupted; finished runs are saved, run again to resume")
+        sys.exit(130)
     log(f"benchmarking took {tui.duration(time.monotonic() - started)}; results in {link(RESULTS_FILE)}")
     render.render(settings.key)
     if interactive and sys.stdout.isatty():
@@ -255,6 +261,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cmd", nargs="?", default="run", choices=["run", "view", "render", "list"])
     parser.add_argument("--points", type=int, help="number of releases (non-interactive)")
+    parser.add_argument("--spread", default="time", choices=sources.SPREADS,
+                        help="pick releases evenly in time, or with about as many perf PRs between each")
     parser.add_argument("--runs", type=int, default=2, help="runs per point; the median is reported")
     parser.add_argument("--prs", nargs="?", const="claimed", default="off", choices=sources.PR_SCOPES,
                         help="also compile PRs before/after: 'claimed' (reported a CPS gain, default) or 'all'")
@@ -273,7 +281,18 @@ def main() -> None:
     args = parser.parse_args()
     if args.cmd == "run" and args.points is not None and args.size is None and args.budget is None:
         parser.error("--points needs --size or --budget")
-    {"run": cmd_run, "view": cmd_view, "render": cmd_render, "list": cmd_list}[args.cmd](args)
+    signal.signal(signal.SIGINT, _interrupt_once)
+    try:
+        {"run": cmd_run, "view": cmd_view, "render": cmd_render, "list": cmd_list}[args.cmd](args)
+    except KeyboardInterrupt:
+        print(file=sys.stderr)  # end the "^C" line
+        sys.exit(130)
+
+
+def _interrupt_once(_signum, _frame) -> None:
+    """Unwind on the first Ctrl+C; ignore later ones so cleanup (killing the server) can finish."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    raise KeyboardInterrupt
 
 
 if __name__ == "__main__":

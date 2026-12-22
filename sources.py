@@ -199,18 +199,85 @@ def prepare(point: Point) -> None:
     _store_defaults(point)
 
 
-def pick_evenly(points: list[Point], count: int) -> list[Point]:
-    """`count` points spread evenly in time, always including the first and the last."""
-    if count >= len(points):
-        return list(points)
-    if count <= 1:
-        return [points[-1]]
+SPREADS = ("time", "prs")
+
+
+def shipped_perf_prs(points: list[Point]) -> list[list[int]]:
+    """For each point, the perf PRs it is the first to ship (milestones left out)."""
+    perf = {pr["number"] for pr in load_prs() if pr["claim"] != "milestone"}
+    return [[n for n in p.prs if n in perf] for p in points]
+
+
+def step_prs(releases: list[Point], chosen: list[Point]) -> list[list[int]]:
+    """For each chosen release, the perf PRs first shipped since the previous chosen one."""
+    shipped = shipped_perf_prs(releases)
+    index = {p.id: i for i, p in enumerate(releases)}
+    steps, prev = [], None
+    for c in chosen:
+        i = index[c.id]
+        steps.append([] if prev is None else [n for prs in shipped[prev + 1:i + 1] for n in prs])
+        prev = i
+    return steps
+
+
+def _timestamps(points: list[Point]) -> list[float]:
     from datetime import datetime
 
-    times = [datetime.fromisoformat(p.date).timestamp() for p in points]
+    return [datetime.fromisoformat(p.date).timestamp() for p in points]
+
+
+def _pick_by_time(points: list[Point], count: int) -> list[Point]:
+    times = _timestamps(points)
     chosen = {0, len(points) - 1}
     for k in range(1, count - 1):
         target = times[0] + k * (times[-1] - times[0]) / (count - 1)
         free = [i for i in range(len(points)) if i not in chosen]
         chosen.add(min(free, key=lambda i: abs(times[i] - target)))
     return [points[i] for i in sorted(chosen)]
+
+
+def _pick_by_prs(points: list[Point], count: int) -> list[Point] | None:
+    """Points with about the same number of perf PRs between neighbours; None if no PRs.
+
+    Exact minimum of the sum of squared PR gaps, by dynamic programming. Nearest-target
+    picking fails here because PRs arrive in lumps (v0.15.4 ships seven). Squared time
+    gaps, as fractions of the whole span, break ties: they add less than 1 in total, and
+    two different integer PR splits of the same total always differ by at least 2.
+    """
+    shipped = shipped_perf_prs(points)
+    pos = [0]
+    for prs in shipped[1:]:  # PRs already in the first point fall in no step
+        pos.append(pos[-1] + len(prs))
+    if pos[-1] == 0:
+        return None
+    times = _timestamps(points)
+    span = (times[-1] - times[0]) or 1
+
+    def gap(a: int, b: int) -> float:
+        return (pos[b] - pos[a]) ** 2 + ((times[b] - times[a]) / span) ** 2
+
+    n, inf = len(points), float("inf")
+    best = [[inf] * n for _ in range(count)]
+    back = [[0] * n for _ in range(count)]
+    best[0][0] = 0.0
+    for j in range(1, count):
+        for i in range(j, n):
+            for a in range(j - 1, i):
+                cost = best[j - 1][a] + gap(a, i)
+                if cost < best[j][i]:
+                    best[j][i], back[j][i] = cost, a
+    path = [n - 1]
+    for j in range(count - 1, 0, -1):
+        path.append(back[j][path[-1]])
+    return [points[i] for i in reversed(path)]
+
+
+def pick_evenly(points: list[Point], count: int, spread: str = "time") -> list[Point]:
+    """`count` points, first and last always included, spread evenly in time or by perf PRs."""
+    if count >= len(points):
+        return list(points)
+    if count <= 1:
+        return [points[-1]]
+    if spread == "prs" and (picked := _pick_by_prs(points, count)):
+        return picked
+    return _pick_by_time(points, count)

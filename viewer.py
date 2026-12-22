@@ -87,15 +87,18 @@ class Braille:
 
 def chart(win, top: int, left: int, width: int, height: int, points: list[tuple[float, float, str]],
           t0: float, t1: float, refs: list[tuple[float, str]], selected: str | None, digits: int,
-          ceiling: float | None = None, extra: list[tuple[float, float]] = ()) -> None:
+          ceiling: float | None = None, extra: list[tuple[float, float]] = (),
+          levels: list[tuple[float, str]] = ()) -> None:
     """Line chart of (timestamp, value, id) points in a width×height box.
 
     Row `top` holds reference-line labels, the last row month labels; `extra` points are
-    drawn as amber dots without a line (PR commits).
+    drawn as amber dots without a line (PR commits); `levels` (value, name) are dotted
+    rows across the chart for the other servers.
     """
     if not points or height < 4:
         return
-    peak = max(v for _, v, _ in points + [(0, v, "") for _, v in extra])
+    levels = [(v, name) for v, name in levels if v is not None]
+    peak = max(v for _, v, _ in points + [(0, v, "") for _, v in extra] + [(0, v, "") for v, _ in levels])
     if ceiling and ceiling >= peak:
         ticks = [ceiling * i / 4 for i in range(5)]
     else:
@@ -104,7 +107,9 @@ def chart(win, top: int, left: int, width: int, height: int, points: list[tuple[
     tick_digits = 0 if all(t == int(t) for t in ticks) else 1
     label_w = max(len(_num(t, tick_digits)) for t in ticks)
     plot_left, plot_top = left + label_w + 2, top + 1
-    plot_w, plot_h = width - label_w - 2 - 8, height - 2  # 8 columns for the last value's label
+    level_text = [f"{name} {_num(v, digits)}" for v, name in levels]
+    right_w = max([8] + [len(t) + 3 for t in level_text])  # the last value's and the levels' labels
+    plot_w, plot_h = width - label_w - 2 - right_w, height - 2
     if plot_w < 10:
         return
     canvas = Braille(plot_w, plot_h)
@@ -132,6 +137,9 @@ def chart(win, top: int, left: int, width: int, height: int, points: list[tuple[
             for cy in range(plot_h):
                 _put(win, plot_top + cy, plot_left + cx, "┊", Theme.dim)
             _put(win, top, plot_left + cx, label, Theme.dim)
+    level_rows = [plot_top + min(plot_h - 1, Y(v) // 4) for v, _ in levels]
+    for row in level_rows:
+        _put(win, row, plot_left, "┈" * plot_w, Theme.dim)
     sel_i = next((i for i, p in enumerate(points) if p[2] == selected), None)
     if sel_i is not None:
         for cy in range(plot_h):
@@ -147,6 +155,12 @@ def chart(win, top: int, left: int, width: int, height: int, points: list[tuple[
         _put(win, plot_top + y // 4, plot_left + x // 2, "●", Theme.amber | curses.A_BOLD)
     last_x, last_y = dots[-1]
     _put(win, plot_top + last_y // 4, plot_left + last_x // 2 + 2, _num(points[-1][1], digits), curses.A_BOLD)
+    taken = {plot_top + last_y // 4}
+    for row, _, text in sorted(zip(level_rows, [-v for v, _ in levels], level_text)):
+        while row in taken:  # one label per row; move down past the others
+            row += 1
+        taken.add(row)
+        _put(win, row, plot_left + plot_w + 2, text, Theme.dim)
 
     # Month labels, skipping any that would touch the previous one.
     d = datetime.fromtimestamp(t0)
@@ -175,6 +189,7 @@ class Viewer:
     def load(self) -> None:
         self.data = render.build_data(self.keys[self.key_i], self.results)
         self.measured = [r for r in self.data["releases"] if r["median"] is not None]
+        self.others = [r for r in self.data.get("compare") or [] if r["server"] != "Steel"]
         ids = [r["id"] for r in self.data["releases"]]
         if self.sel not in ids:
             self.sel = self.measured[-1]["id"] if self.measured else (ids[-1] if ids else None)
@@ -241,12 +256,15 @@ class Viewer:
             _put(win, top, x + len(label) + 1, value, Theme.accent)
             _put(win, top, x + len(label) + len(value) + 2, note, Theme.dim)
             x += len(label) + len(value) + len(note) + 6
-        _put(win, top + 2, 2, "chunks/s, median per release", Theme.dim)
+        caption = "chunks/s, median per release"
+        if self.others:
+            caption += " · ┈ latest " + " and ".join(r["label"] for r in self.others)
+        _put(win, top + 2, 2, caption, Theme.dim)
         points = [(_ts(r["date"]), r["median"], r["id"]) for r in self.measured]
         extra = [(_ts(c["date"]), c["median"]) for c in self.data["commits"]]
         chart(win, top + 3, 2, w - 4, bottom - top - 5, points, self.t0, self.t1,
               [(_ts(self.data["parity"]["date"]), f"parity #{self.data['parity']['pr']}")] + self.refs,
-              self.sel, 0, extra=extra)
+              self.sel, 0, extra=extra, levels=[(r["median"], r["server"]) for r in self.others])
         self.release_detail(win, bottom - 1)
 
     def release_detail(self, win, y: int) -> None:
@@ -316,7 +334,8 @@ class Viewer:
                 _put(win, y + 2, x + 2, "Not recorded in these runs; benchmark again to collect it.", Theme.dim)
                 continue
             chart(win, y + 1, x, cell_w - 2, cell_h - 2, pts, self.t0, self.t1, self.refs, self.sel, digits,
-                  ceiling=threads if key == "cores" else None)
+                  ceiling=threads if key == "cores" else None,
+                  levels=[(r["metrics"].get(key), r["server"]) for r in self.others])
         self.release_detail(win, bottom - 1)
 
     def releases_table(self, win, top: int, bottom: int, w: int) -> None:

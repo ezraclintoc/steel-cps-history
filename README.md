@@ -15,9 +15,15 @@ and open it in a browser; it has no external dependencies).
 
 The interactive setup: pick how many releases to measure, then a region size or time budget.
 
+![The live dashboard while benchmarking: overall progress and time left, the release generating now with its server's cores and memory, a table of every point with its runs and median chunks per second as bars, and the latest log lines](example/live.png)
+
+While benchmarking: progress and time left, the run in flight, every point's results so far,
+and the log. `--plain` prints the log lines instead.
+
 ![The results viewer in a terminal: a braille line chart of chunks per second per release, and four small charts of CPU efficiency, cores busy, peak memory and startup time](example/viewer.png)
 
-The results viewer: the same charts and tables as the page, in the terminal.
+The results viewer: the same charts and tables as the page, in the terminal. With other
+servers measured, their latest releases show as dotted levels on each chart.
 
 ## Usage
 
@@ -28,7 +34,7 @@ python3 cps_history.py          # interactive setup, then benchmark + render
 python3 cps_history.py view     # browse results in the terminal (--size N for another size)
 python3 cps_history.py list     # releases, PR commits, cache state
 python3 cps_history.py render   # rebuild site/index.html from results.json
-python3 cps_history.py render --example   # refresh example/ and both README images
+python3 cps_history.py render --example   # refresh example/ and the README images
 ```
 
 The interactive flow:
@@ -43,6 +49,12 @@ The interactive flow:
 2. **Calibration**: the oldest and latest selected releases run once at 33×33 (a few seconds).
 3. **Size**: pick a region size, or a time budget and get the largest size that fits. The
    default is the largest size that finishes in about a minute (never below 33×33).
+4. **Benchmarking**, on a live dashboard: overall progress and an estimate of the time left,
+   the release running now (with a bar against its expected length, its server's cores and
+   peak memory, and what other programs are using), each point's runs (`●` done, `·` to go,
+   `+N` noisy) and median, and the log. Downloads and PR builds show their progress there
+   too. Press `q` twice to stop. The run in flight is thrown away; finished runs are saved.
+   When it ends, the log is printed to the terminal so the scrollback keeps it.
 
 An interactive run ends in the results viewer. Its tabs are Overview, Steps, Metrics,
 Releases, PRs and Compare (keys `1`–`6` or Tab). `←→` moves the selected release, `↑↓` scrolls, `s`
@@ -50,7 +62,8 @@ switches between sizes you've measured, `o` opens the web page in your browser, 
 
 Non-interactive: `--points 5 --runs 2 --size 51`, or `--points 21 --budget 30 --prs claimed`, or
 `--points 7 --spread prs --size 51`, or `--points 1 --size 101 --compare both`. Ctrl+C stops cleanly: finished runs are already saved, and
-the next run resumes from them.
+the next run resumes from them. The dashboard shows whenever the output is a terminal;
+`--plain` (or piping the output) prints timestamped log lines instead, as a CLI would.
 
 Your results go to `results.json` and `site/index.html`, both gitignored. Images
 (`--screenshots`, `--example`) need Chrome or Chromium.
@@ -89,7 +102,8 @@ Your results go to `results.json` and `site/index.html`, both gitignored. Images
 release of two other Rust servers. They generate the same square around chunk (0, 0), with the
 same seed, through the same harness, so CPU, memory, startup and the background check match
 Steel's runs. The page and the viewer's Compare tab put them next to the latest measured Steel
-release.
+release, and every chart of Steel's history (chunks/s and each metric) draws each one as a
+dotted level, so you can see when Steel passed it.
 
 - **[Horizon](https://github.com/horizon-rust/horizon)** has its own `/pregen`, typed on its
   console. Its chunks/s comes from its own final log line, as Steel's does. Horizon's release

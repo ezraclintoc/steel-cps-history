@@ -64,9 +64,11 @@ h2 { font-size: 17px; margin: 44px 0 4px; }
 .chart .axis-line, .chart .grid { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
 .chart .ref { stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .chart .ref-label { fill: var(--text-secondary); font-size: 12px; }
+.chart .rival { stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 1 4; stroke-linecap: round; }
 .legend { display: flex; gap: 18px; font-size: 13px; color: var(--text-secondary); margin: 6px 0 4px; flex-wrap: wrap; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .key { width: 14px; height: 4px; border-radius: 2px; display: inline-block; }
+.key.dash { height: 0; border-radius: 0; border-top: 2px dotted var(--text-secondary); }
 .key.dot { width: 10px; height: 10px; border-radius: 50%; }
 .key.ring { width: 10px; height: 10px; border-radius: 50%; background: var(--surface-1) !important; border: 2px solid var(--series-1); }
 .tooltip {
@@ -112,6 +114,7 @@ ul.caveats li { margin: 4px 0; }
 
   <h2>Efficiency, memory and startup</h2>
   <p class="note">Median per release, same timeline as above. Each chart has its own scale.</p>
+  <div class="legend" id="legend-metrics"></div>
   <div class="multiples" id="multiples"></div>
 
   <section id="compare-section" hidden>
@@ -218,23 +221,47 @@ function showTip(host, html, x, y) {
 }
 const hideTip = () => { tip.style.display = "none"; };
 
+// Other servers' latest releases, drawn as dotted levels across Steel's charts.
+const OTHERS = (DATA.compare || []).filter(r => r.server !== "Steel");
+const othersLegend = () => OTHERS.length
+  ? `<span><i class="key dash"></i>Latest ${OTHERS.map(r => esc(r.label)).join(" and ")}, same square and seed</span>` : "";
+
+// Labels in the right margin, nudged apart so none overlap; each {y, text, primary}.
+function marginLabels(svg, x, labels) {
+  labels.sort((a, b) => a.y - b.y);
+  labels.forEach((l, i) => { if (i) l.y = Math.max(l.y, labels[i - 1].y + 14); });
+  for (const l of labels) {
+    const t = el("text", { x, y: l.y + 4 }, svg);
+    t.textContent = l.text;
+    if (l.primary) t.style.fill = cssVar("--text-primary");
+  }
+}
+
+// A dotted level per other server; returns their margin labels.
+function otherLevels(svg, x0, x1, Y, value, format) {
+  return OTHERS.filter(r => value(r) != null).map(r => {
+    el("line", { class: "rival", x1: x0, x2: x1, y1: Y(value(r)), y2: Y(value(r)) }, svg);
+    return { y: Y(value(r)), text: `${r.server} ${format(value(r))}` };
+  });
+}
+
 function drawTime() {
   const host = document.getElementById("chart-time");
   host.innerHTML = "";
   const legend = document.getElementById("legend-time");
-  legend.innerHTML = com.length
+  legend.innerHTML = (com.length
     ? `<span><i class="key" style="background:var(--series-1)"></i>Release</span><span><i class="key dot" style="background:var(--series-2)"></i>PR commit (before / after)</span>`
-    : "";
+    : "") + othersLegend();
   const all = rel.concat(com);
   if (!all.length) {
     host.innerHTML = `<div class="empty">No measurements yet. Run <code>cps_history.py</code>.</div>`;
     return;
   }
-  const W = host.clientWidth, H = 360, m = { t: 28, r: 64, b: 32, l: 56 };
+  const W = host.clientWidth, H = 360, m = { t: 28, r: OTHERS.length ? 96 : 64, b: 32, l: 56 };
   const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "Median chunks per second over time" }, host);
   const t0 = new Date(DATA.parity.date).getTime();
   const t1 = Math.max(...all.map(p => +new Date(p.date))) + 3 * 864e5;
-  const yTicks = niceTicks(0, Math.max(...all.flatMap(p => p.runs)));
+  const yTicks = niceTicks(0, Math.max(...all.flatMap(p => p.runs), ...OTHERS.map(r => r.median)));
   const yMax = yTicks[yTicks.length - 1];
   const X = p => m.l + (+new Date(p.date ?? p) - t0) / (t1 - t0) * (W - m.l - m.r);
   const Y = v => H - m.b - v / yMax * (H - m.t - m.b);
@@ -257,6 +284,8 @@ function drawTime() {
     el("line", { class: "ref", x1: x, x2: x, y1: m.t - 6, y2: H - m.b }, svg);
     el("text", { class: "ref-label", x: x + 5, y: m.t - 10 }, svg).textContent = r.label;
   }
+
+  marginLabels(svg, W - m.r + 8, otherLevels(svg, m.l, W - m.r, Y, r => r.median, v => fmt(v)));
 
   const c1 = cssVar("--series-1"), c2 = cssVar("--series-2"), surface = cssVar("--surface-1");
   for (const p of all) {
@@ -317,12 +346,12 @@ function drawMetric(host, metric) {
   const chart = Object.assign(document.createElement("div"), { className: "chart" });
   host.appendChild(chart);
   const v = p => p.metrics[metric.key];
-  const W = chart.clientWidth, H = 190, m = { t: 18, r: 56, b: 26, l: 44 };
+  const W = chart.clientWidth, H = 190, m = { t: 18, r: OTHERS.length ? 96 : 56, b: 26, l: 44 };
   const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": `${metric.title} per release` }, chart);
   const t0 = new Date(DATA.parity.date).getTime();
   const t1 = Math.max(...rel.concat(com, pts).map(p => +new Date(p.date))) + 3 * 864e5;
   // A fixed ceiling (the thread count, for cores) keeps the scale honest about headroom.
-  const top = Math.max(...pts.map(v));
+  const top = Math.max(...pts.map(v), ...OTHERS.map(r => r.metrics[metric.key] ?? 0));
   const yTicks = metric.max >= top ? [0, 1, 2, 3, 4].map(i => metric.max * i / 4) : niceTicks(0, top, 4);
   const yMax = yTicks[yTicks.length - 1];
   const X = p => m.l + (+new Date(p.date ?? p) - t0) / (t1 - t0) * (W - m.l - m.r);
@@ -341,15 +370,14 @@ function drawMetric(host, metric) {
     el("line", { class: "ref", x1: X(date), x2: X(date), y1: m.t - 4, y2: H - m.b }, svg);
     el("text", { class: "ref-label", x: X(date) + 4, y: m.t - 4 }, svg).textContent = "26.3";
   }
+  const others = otherLevels(svg, m.l, W - m.r, Y, r => r.metrics[metric.key], val => fmt(val, metric.digits));
   const c1 = cssVar("--series-1"), surface = cssVar("--surface-1");
   if (pts.length > 1)
     el("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${X(p).toFixed(1)},${Y(v(p)).toFixed(1)}`).join(""),
       fill: "none", stroke: c1, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
   for (const p of pts) el("circle", { cx: X(p), cy: Y(v(p)), r: 4, fill: c1, stroke: surface, "stroke-width": 2 }, svg);
   const last = pts[pts.length - 1];
-  const label = el("text", { x: X(last) + 8, y: Y(v(last)) + 4 }, svg);
-  label.textContent = fmt(v(last), metric.digits);
-  label.style.fill = cssVar("--text-primary");
+  marginLabels(svg, X(last) + 8, [{ y: Y(v(last)), text: fmt(v(last), metric.digits), primary: true }, ...others]);
 
   const cross = el("line", { class: "grid", y1: m.t, y2: H - m.b, visibility: "hidden" }, svg);
   const hit = el("rect", { x: m.l, y: 0, width: W - m.l - m.r, height: H - m.b, fill: "transparent" }, svg);
@@ -367,6 +395,7 @@ function drawMetric(host, metric) {
 function drawMetrics() {
   const host = document.getElementById("multiples");
   host.innerHTML = "";
+  document.getElementById("legend-metrics").innerHTML = othersLegend();
   // Add every cell before drawing, so each chart measures its final grid width.
   const cells = METRICS.map(() => host.appendChild(document.createElement("div")));
   METRICS.forEach((metric, i) => drawMetric(cells[i], metric));

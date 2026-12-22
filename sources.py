@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import time
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import common
 from common import CACHE_DIR, PRS_FILE, log
 
 OWNER_REPO = "Steel-Foundation/SteelMC"
@@ -190,23 +192,41 @@ def prepare(point: Point) -> None:
     point.bin_dir.mkdir(parents=True, exist_ok=True)
     if point.kind == "release":
         log(f"downloading {point.id}")
-        tmp = point.binary.with_suffix(".part")
-        req = urllib.request.Request(point.asset_url, headers={"User-Agent": "steel-cps-history"})
-        with urllib.request.urlopen(req, timeout=300) as resp, open(tmp, "wb") as out:
-            shutil.copyfileobj(resp, out)
-        tmp.chmod(0o755)
-        tmp.replace(point.binary)
+        common.download(point.asset_url, point.binary, mode=0o755)
     else:
         git("checkout", "-q", "--detach", "--force", point.sha)
         log(f"building {point.sha[:9]} ({point.role})")
         started = time.monotonic()
         env = dict(os.environ, CARGO_TARGET_DIR=str(TARGET_DIR))
-        proc = subprocess.run(["cargo", "build", "--release", "--locked", "-p", "steel", "--features", RELEASE_FEATURES], cwd=CLONE, env=env)
-        if proc.returncode != 0:
-            raise RuntimeError(f"build failed for {point.sha}")
+        _cargo_build(env, point)
         shutil.copy2(TARGET_DIR / "release" / "steel", point.binary)
         log(f"built {point.sha[:9]} in {time.monotonic() - started:.0f}s")
     _store_defaults(point)
+
+
+def _cargo_build(env: dict[str, str], point: Point) -> None:
+    """Build `steel`; under the live dashboard its output goes to the status line, not the terminal."""
+    argv = ["cargo", "build", "--release", "--locked", "-p", "steel", "--features", RELEASE_FEATURES]
+    if not common.reporter.live:
+        if subprocess.run(argv, cwd=CLONE, env=env).returncode != 0:
+            raise RuntimeError(f"build failed for {point.sha}")
+        return
+    proc = subprocess.Popen(argv, cwd=CLONE, env=dict(env, CARGO_TERM_COLOR="never"), stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    tail: list[str] = []
+    try:
+        for line in proc.stderr:
+            line = line.rstrip()
+            if line:
+                tail = (tail + [line])[-20:]
+                common.status(detail=line.strip())
+                common.poll()
+    finally:
+        if proc.poll() is None:  # stopped: take cargo's rustc processes down too
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    if proc.returncode != 0:
+        raise RuntimeError(f"build failed for {point.sha}:\n" + "\n".join(tail))
 
 
 SPREADS = ("time", "prs")

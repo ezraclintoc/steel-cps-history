@@ -31,7 +31,8 @@ import rivals
 import screenshots
 import sources
 import tui
-from common import EXAMPLE_DIR, RESULTS_FILE, link, load_results, log, save_results
+from common import EXAMPLE_DIR, RESULTS_FILE, link, load_results, log, save_results, sleep, status
+import live
 import viewer
 from runner import (BUSY_CORES, DEFAULT_SEED, DEFAULT_WINDOW, RUN_FORMAT, Settings, busy_cores, calibrate,
                     cooldown_for, is_clean, run_once)
@@ -102,7 +103,8 @@ def wait_for_idle(max_wait: float) -> float:
             names = ", ".join(f"{n} {c:.1f}" for n, c in top) or "many small processes"
             log(f"machine busy: {busy:.1f} cores used by others ({names}); waiting up to {tui.duration(max_wait)}")
             warned = True
-        time.sleep(4)
+        status(phase="waiting", detail=f"{busy:.1f} cores in use: {names}")
+        sleep(4)
         busy, top = busy_cores()
     if busy > BUSY_CORES:
         log(f"still {busy:.1f} cores busy; running anyway (the run records it)")
@@ -126,6 +128,7 @@ def measure_point(p: Point, tag: str, settings: Settings, args, results: dict, b
             run = run_once(p, settings, args.tmpfs, args.timeout)
         except RuntimeError as err:
             log(f"run failed for {p.label}: {err}")
+            status(failed=p.id)
             failed[p.id] = str(err)
             save_results(results)
             return
@@ -140,7 +143,10 @@ def measure_point(p: Point, tag: str, settings: Settings, args, results: dict, b
             f", {run['peak_mb']:,.0f} MiB peak" if run.get("peak_mb") else "",
         ])
         log(f"{tag} {p.label:<10} {p.date[:10]}: {run['cps']:8.1f} chunks/s ({run['secs']:.2f}s{extra})")
-        time.sleep(cooldown_for(run["secs"]))
+        cooldown = cooldown_for(run["secs"])
+        status(phase="cooling", point=p.id, until=time.monotonic() + cooldown)
+        sleep(cooldown)
+        status(phase=None)
         if is_clean(run):
             return
         names = ", ".join(f"{n} {c:.1f}" for n, c in run.get("others_top", [])) or "short-lived processes"
@@ -177,7 +183,7 @@ def cmd_run(args) -> None:
     builds = sum(1 for p in chosen if p.kind == "commit" and not p.ready)
     latest = releases[-1]
 
-    size = args.size
+    size, cal = args.size, None
     if size is None:
         oldest = chosen[0] if chosen[0].kind == "release" else min((p for p in chosen if p.kind == "release"), key=lambda p: p.date)
         for p in (oldest, latest):
@@ -209,26 +215,33 @@ def cmd_run(args) -> None:
     save_results(results)
     log(f"{len(chosen)} points × {pick.runs} runs at {size}×{size}")
 
+    dashboard = live.reporter_for(args.plain, chosen, pick.runs, settings, bucket, cal)
+    started = time.monotonic()
     try:
-        ready = []
-        for p in chosen:
-            try:
-                if p.is_steel:
-                    sources.prepare(p)
-                else:
-                    rivals.prepare(p, args.minecraft_dir)
-                ready.append(p)
-            except (RuntimeError, OSError) as err:
-                log(f"SKIP {p.label}: {err}")
-                failed[p.id] = str(err)
-                save_results(results)
+        with dashboard():
+            ready = []
+            for p in chosen:
+                status(phase="preparing", point=p.id)
+                try:
+                    if p.is_steel:
+                        sources.prepare(p)
+                    else:
+                        rivals.prepare(p, args.minecraft_dir)
+                    ready.append(p)
+                except (RuntimeError, OSError) as err:
+                    log(f"SKIP {p.label}: {err}")
+                    status(failed=p.id)
+                    failed[p.id] = str(err)
+                    save_results(results)
+            status(phase=None)
 
-        started = time.monotonic()
-        for pass_no in range(1, pick.runs + 1):
-            for p in ready:
-                if sum(counts_toward_resume(r) for r in bucket.get(p.id, [])) >= pass_no:
-                    continue
-                measure_point(p, f"pass {pass_no}/{pick.runs}", settings, args, results, bucket, failed)
+            started = time.monotonic()
+            for pass_no in range(1, pick.runs + 1):
+                status(pass_no=pass_no)
+                for p in ready:
+                    if sum(counts_toward_resume(r) for r in bucket.get(p.id, [])) >= pass_no:
+                        continue
+                    measure_point(p, f"pass {pass_no}/{pick.runs}", settings, args, results, bucket, failed)
     except KeyboardInterrupt:
         print(file=sys.stderr)  # end the "^C" line
         log("interrupted; finished runs are saved, run again to resume")
@@ -264,6 +277,7 @@ def cmd_render(args) -> None:
             commits = {scope: sources.pr_commits(scope) for scope in sources.PR_SCOPES}
             screenshots.tui_screenshot(EXAMPLE_DIR / "tui.png", sources.releases(), commits, cal)
         screenshots.viewer_screenshot(EXAMPLE_DIR / "viewer.png", key)
+        screenshots.live_screenshot(EXAMPLE_DIR / "live.png", key)
     else:
         render.render(key, screenshots=args.screenshots)
 
@@ -288,6 +302,8 @@ def main() -> None:
     parser.add_argument("--world", help="WORLD_IDENTIFIER, e.g. minecraft:the_end")
     parser.add_argument("--timeout", type=float, default=900, help="seconds before a run is abandoned")
     parser.add_argument("--tmpfs", default="/dev/shm", help="directory for throwaway worlds")
+    parser.add_argument("--plain", action="store_true",
+                        help="print log lines while benchmarking instead of the live dashboard")
     parser.add_argument("--allow-battery", action="store_true")
     parser.add_argument("--idle-wait", type=float, default=120,
                         help="seconds to wait for other processes to go quiet before each run (0: don't wait)")

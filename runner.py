@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+import common
 from sources import Point
 
 # Same seed and window as https://steelmc.dev/reference/benchmarks/
@@ -105,7 +106,7 @@ def _process_cpu() -> dict[int, tuple[str, int]]:
 def busy_cores(sample_secs: float = 1.0) -> tuple[float, list[tuple[str, float]]]:
     """Cores used by other processes over a short sample, and the busiest few by name."""
     before, started = _process_cpu(), time.monotonic()
-    time.sleep(sample_secs)
+    common.sleep(sample_secs)
     after, elapsed = _process_cpu(), time.monotonic() - started
     per_name: dict[str, float] = {}
     for pid, (name, ticks) in after.items():
@@ -274,6 +275,7 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
         argv, cwd=run_dir, env=env, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
     )
+    common.status(phase="starting", point=point.id, pid=proc.pid)
     lines: queue.Queue = queue.Queue()
     threading.Thread(target=_read_lines, args=(proc.stdout, lines), daemon=True).start()
     result, startup, cpu_at_start, background, tail = None, None, None, None, []
@@ -283,6 +285,7 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
             if time.monotonic() - started > timeout:
                 timed_out = True
                 break
+            common.poll()
             try:
                 raw = lines.get(timeout=0.1)
             except queue.Empty:
@@ -300,6 +303,7 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
                 cpu_at_start = tree_cpu_secs(proc.pid)
                 background = Background(proc.pid)
                 driver.begin(proc, settings)
+                common.status(phase="generating", point=point.id, pid=proc.pid)
             result = driver.finished(line, proc, settings)
         if result is not None:
             # Read before the kill: the server is still alive and idle here.
@@ -319,6 +323,7 @@ def run_once(point: Point, settings: Settings, tmpfs: str, timeout: float) -> di
         _kill_tree(proc)
         proc.wait()
         shutil.rmtree(run_dir, ignore_errors=True)
+        common.status(phase=None, pid=None)
     if result is None:
         reason = f"timed out after {timeout:.0f}s" if timed_out else f"exited with code {proc.returncode}" if exited else "stopped"
         raise RuntimeError(f"{driver.name}: {reason} before the pregen finished; last output:\n" + "\n".join(tail))
@@ -359,11 +364,16 @@ class Calibration:
         lerp = lambda x, y: x + (y - x) * f
         return Anchor(t, lerp(a.cps, b.cps), lerp(a.overhead_secs, b.overhead_secs))
 
-    def run_secs(self, point: Point, size: int) -> float:
+    def _anchor_for(self, point: Point) -> Anchor:
         # Other servers aren't calibrated; the slower Steel anchor is a rough stand-in.
-        anchor = self._anchor_at(point) if point.is_steel else min(self.anchors, key=lambda a: a.cps)
-        pregen = size * size / anchor.cps * size_penalty(size)
-        return pregen + anchor.overhead_secs + cooldown_for(pregen)
+        return self._anchor_at(point) if point.is_steel else min(self.anchors, key=lambda a: a.cps)
+
+    def pregen_secs(self, point: Point, size: int) -> float:
+        return size * size / self._anchor_for(point).cps * size_penalty(size)
+
+    def run_secs(self, point: Point, size: int) -> float:
+        pregen = self.pregen_secs(point, size)
+        return pregen + self._anchor_for(point).overhead_secs + cooldown_for(pregen)
 
     def plan_secs(self, points: list[Point], size: int, runs: int, done: dict[str, int] | None = None) -> float:
         """Seconds for `runs` runs of each point, minus runs already recorded in `done`."""

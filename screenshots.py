@@ -191,3 +191,42 @@ def example_calibration(releases: list[dict], bucket: dict, size: int) -> Calibr
     to_anchor = lambda r: Anchor(datetime.fromisoformat(r["date"]).timestamp(),
                                  sorted(x["cps"] for x in bucket[r["id"]])[len(bucket[r["id"]]) // 2], 1.0)
     return Calibration(size=size, anchors=[to_anchor(measured[0]), to_anchor(measured[-1])])
+
+
+def live_screenshot(out: Path, settings_key: str) -> None:
+    """The live dashboard partway through pass 2 of 3, rebuilt from the measured runs at `settings_key`."""
+    import live
+    from common import load_results
+    from runner import Settings
+
+    results = load_results()
+    measured = results["runs"].get(settings_key, {})
+    releases = [Point(**r) for r in results.get("releases", []) if r["id"] in measured]
+    others = [Point(**r) for r in results.get("rivals", {}).values() if r["id"] in measured]
+    points = tui.pick_evenly(releases, 7, "prs") + others
+    if len(points) < 3:
+        return
+    runs, current = 3, len(points) // 2 + 1
+    # Pass 1 done for every point, pass 2 done before the current point.
+    bucket = {p.id: [r for r in measured[p.id] if live.counts(r)][:2 if i < current else 1] for i, p in enumerate(points)}
+    settings = Settings(**dict(zip(("size", "window", "seed"), (int(v.split("=")[1]) if i < 2 else v.split("=")[1]
+                                                                for i, v in enumerate(settings_key.split(",")[:3])))))
+    dash = live.Dashboard(points, runs, settings, bucket, None)
+    now = dash.started + 14 * 60
+    p = points[current]
+    expect = dash._pregen_secs(p) or 10.0
+    dash.fields = {"phase": "generating", "point": p.id, "pass_no": 2}
+    dash.phase_started = now - expect * 0.6
+    dash.cores, dash.others, dash.peak_mb = 13.7, 0.3, 1210.0
+    order = [(r, q) for n in range(2) for i, q in enumerate(points) for r in bucket[q.id][n:n + 1]]
+    dash.lines = [f"[{datetime.fromisoformat(r['at']).astimezone():%H:%M:%S}] pass {n}/{runs} {q.label:<10} {q.date[:10]}: "
+                  f"{r['cps']:8.1f} chunks/s ({r['secs']:.2f}s, {r['cpu_secs'] / r['secs']:.1f} cores, {r['peak_mb']:,.0f} MiB peak)"
+                  for (r, q), n in zip(order, [1] * len(points) + [2] * len(points))][-6:]
+    saved = (tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim)
+    tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim = _ACCENT | curses.A_BOLD, _FOCUS | curses.A_BOLD, _AMBER, _DIM
+    try:
+        screen = _Screen([], rows=26)
+        dash.draw(screen, now)
+    finally:
+        tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim = saved
+    _terminal_image(out, [("python3 cps_history.py · benchmarking", screen.frames[-1])])

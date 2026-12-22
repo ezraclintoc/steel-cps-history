@@ -17,16 +17,14 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import tarfile
 import time
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from common import log
+from common import download, log
 from runner import BENCH_PORT, Driver, Settings, tree_cpu_secs
 from sources import Point, github
 
@@ -35,14 +33,6 @@ COMPARE_CHOICES = ("off", "horizon", "pumpkin", "both")
 
 def chosen(compare: str) -> list[str]:
     return {"off": [], "both": ["horizon", "pumpkin"]}.get(compare, [compare])
-
-
-def _download(url: str, out: Path) -> None:
-    tmp = out.with_suffix(out.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "steel-cps-history"})
-    with urllib.request.urlopen(req, timeout=300) as resp, open(tmp, "wb") as f:
-        shutil.copyfileobj(resp, f)
-    tmp.replace(out)
 
 
 def _digest(path: Path, algo: str) -> str:
@@ -107,7 +97,7 @@ def _fetch_pinned(url: str, sha1: str, out: Path) -> None:
     if out.exists() and _digest(out, "sha1") == sha1:
         return
     out.parent.mkdir(parents=True, exist_ok=True)
-    _download(url, out)
+    download(url, out)
     if _digest(out, "sha1") != sha1:
         out.unlink()
         raise RuntimeError(f"{url} does not match its SHA-1 {sha1}")
@@ -119,7 +109,7 @@ def prepare_horizon(point: Point, minecraft_dir: str | None) -> None:
     if not (root / "horizon-server").exists():
         log(f"downloading {point.label}")
         tarball = point.bin_dir / HORIZON_ASSET
-        _download(point.asset_url, tarball)
+        download(point.asset_url, tarball)
         with tarfile.open(tarball) as tar:
             tar.extractall(point.bin_dir, filter="data")
         tarball.unlink()
@@ -235,9 +225,9 @@ def pumpkin_point() -> Point:
 def prepare_pumpkin(point: Point, _minecraft_dir: str | None) -> None:
     log(f"downloading {point.label}")
     binary = point.bin_dir / "pumpkin"
-    _download(point.asset_url, binary)
+    download(point.asset_url, binary)
     sums = point.bin_dir / "checksums.sha256"
-    _download(point.asset_url.rsplit("/", 1)[0] + "/checksums.sha256", sums)
+    download(point.asset_url.rsplit("/", 1)[0] + "/checksums.sha256", sums)
     want = next((line.split()[0] for line in sums.read_text().splitlines() if line.endswith(PUMPKIN_ASSET)), None)
     if want != _digest(binary, "sha256"):
         binary.unlink()

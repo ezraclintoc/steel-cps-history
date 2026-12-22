@@ -190,11 +190,13 @@ def _points_screen(stdscr, releases: list[Point], commits: dict[str, list[Point]
             scope_i = (scope_i + (sign or 1)) % len(PR_SCOPES)
 
 
-def _size_screen(stdscr, cal: Calibration, points: list[Point], runs: int, builds: int) -> SizeChoice:
+def _size_screen(stdscr, cal: Calibration, points: list[Point], runs: int, builds: int, done_at=None) -> SizeChoice:
+    """`done_at(size)` returns {point id: runs already recorded at that size}, for resuming."""
     curses.curs_set(0)
     Theme.init()
+    done_at = done_at or (lambda size: {})
     build_secs = builds * EST_BUILD_SECS
-    fits = lambda budget: cal.largest_size_within(budget - build_secs, points, runs, MIN_SIZE, MAX_SIZE)
+    fits = lambda budget: cal.largest_size_within(budget - build_secs, points, runs, MIN_SIZE, MAX_SIZE, done_at)
     # Default: whatever finishes in about a minute, so a first run is quick.
     size = max(fits(FIRST_RUN_TARGET_SECS) or MIN_SIZE, QUICK_MIN_SIZE)
     mode, budget_i, focus = 0, BUDGET_MINUTES.index(10), 1
@@ -220,8 +222,13 @@ def _size_screen(stdscr, cal: Calibration, points: list[Point], runs: int, build
                 _put(stdscr, 7, 31 + len(f"{size}×{size}"), f"({size * size:,} chunks per run)", Theme.dim)
         else:
             _row(stdscr, 5, focus == 1, "Region size", f"◀ {size}×{size} ▶", f"{size * size:,} chunks per run")
-        run_total = cal.plan_secs(points, size, runs)
+        done = done_at(size)
+        run_total = cal.plan_secs(points, size, runs, done)
+        have = sum(min(runs, done.get(p.id, 0)) for p in points)
         _put(stdscr, 9, 4, f"{len(points)} points × {runs} runs = ~{duration(run_total)} of benchmarking (cooldowns included)")
+        if have:
+            _put(stdscr, 9, 4, f"{len(points)} points × {runs} runs: {have} already recorded at {size}×{size}, "
+                 f"~{duration(run_total)} for the other {len(points) * runs - have} (cooldowns included)")
         if builds:
             _put(stdscr, 10, 4, f"+ {builds} commit builds at ~{duration(EST_BUILD_SECS)} each = ~{duration(build_secs)}  (total ~{duration(run_total + build_secs)})")
         if size < 33:
@@ -254,5 +261,5 @@ def choose_points(releases: list[Point], commits: dict[str, list[Point]]) -> Poi
     return curses.wrapper(_points_screen, releases, commits)
 
 
-def choose_size(cal: Calibration, points: list[Point], runs: int, builds: int) -> SizeChoice:
-    return curses.wrapper(_size_screen, cal, points, runs, builds)
+def choose_size(cal: Calibration, points: list[Point], runs: int, builds: int, done_at=None) -> SizeChoice:
+    return curses.wrapper(_size_screen, cal, points, runs, builds, done_at)

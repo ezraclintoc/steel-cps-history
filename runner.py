@@ -56,6 +56,40 @@ def _peak_mb(pid: int) -> float | None:
     return int(m[1]) / 1024 if m else None
 
 
+# More than this many cores used by other processes means the machine is busy; a desktop
+# with a browser and editor open idles around 0.5.
+BUSY_CORES = 1.5
+
+
+def _process_cpu() -> dict[int, tuple[str, int]]:
+    """pid -> (name, CPU clock ticks so far) for every process we can read."""
+    out = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+        except OSError:
+            continue
+        name = stat[stat.index("(") + 1:stat.rindex(")")]
+        fields = stat.rsplit(")", 1)[1].split()
+        out[int(entry.name)] = (name, int(fields[11]) + int(fields[12]))
+    return out
+
+
+def busy_cores(sample_secs: float = 1.0) -> tuple[float, list[tuple[str, float]]]:
+    """Cores used by other processes over a short sample, and the busiest few by name."""
+    before, started = _process_cpu(), time.monotonic()
+    time.sleep(sample_secs)
+    after, elapsed = _process_cpu(), time.monotonic() - started
+    per_name: dict[str, float] = {}
+    for pid, (name, ticks) in after.items():
+        if pid in before and pid != os.getpid():
+            per_name[name] = per_name.get(name, 0.0) + (ticks - before[pid][1]) / os.sysconf("SC_CLK_TCK") / elapsed
+    top = sorted(per_name.items(), key=lambda kv: -kv[1])
+    return sum(per_name.values()), [(n, c) for n, c in top[:3] if c >= 0.1]
+
+
 def _kill_group(proc: subprocess.Popen) -> None:
     if proc.poll() is None:
         try:
@@ -176,13 +210,17 @@ class Calibration:
         pregen = size * size / anchor.cps * size_penalty(size)
         return pregen + anchor.overhead_secs + cooldown_for(pregen)
 
-    def plan_secs(self, points: list[Point], size: int, runs: int) -> float:
-        return runs * sum(self.run_secs(p, size) for p in points)
+    def plan_secs(self, points: list[Point], size: int, runs: int, done: dict[str, int] | None = None) -> float:
+        """Seconds for `runs` runs of each point, minus runs already recorded in `done`."""
+        done = done or {}
+        return sum(max(0, runs - done.get(p.id, 0)) * self.run_secs(p, size) for p in points)
 
-    def largest_size_within(self, budget_secs: float, points: list[Point], runs: int, lo: int, hi: int) -> int | None:
+    def largest_size_within(self, budget_secs: float, points: list[Point], runs: int, lo: int, hi: int,
+                            done_at=None) -> int | None:
+        """`done_at(size)` gives the runs already recorded per point at that size, if any."""
         best = None
         for size in range(lo, hi + 1, 2):
-            if self.plan_secs(points, size, runs) > budget_secs:
+            if self.plan_secs(points, size, runs, done_at(size) if done_at else None) > budget_secs:
                 break
             best = size
         return best

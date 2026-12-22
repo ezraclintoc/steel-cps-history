@@ -25,6 +25,7 @@ SCALE = 2  # device pixels per CSS pixel, for sharp README images
 # Everything above the tables: tiles, time chart, per-release bars, metric charts.
 PAGE_WIDTH, PAGE_HEIGHT = 1100, 2075
 TERMINAL_COLS = 112
+VIEWER_ROWS = 30
 TERMINAL_BG = "#101418"
 TERMINAL_FG = "#d7dde3"
 # Stand-in attribute bits, above every real curses attribute.
@@ -126,9 +127,38 @@ def tui_screenshot(out: Path, releases: list[Point], commits: dict[str, list[Poi
     finally:
         (curses.curs_set, tui.Theme.init, tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim) = saved
 
-    window = lambda title, grid: (
-        f'<div class="win"><div class="bar"><i></i><i></i><i></i><span>{title}</span></div>'
+    _terminal_image(out, [("python3 cps_history.py", points.frames[-1]),
+                          ("python3 cps_history.py · after calibration", size.frames[-1])])
+
+
+def viewer_screenshot(out: Path, settings_key: str) -> None:
+    """The results viewer's Overview and Metrics tabs, stacked in one image."""
+    import viewer
+    from common import load_results
+
+    saved = (tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim)
+    tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim = _ACCENT | curses.A_BOLD, _FOCUS | curses.A_BOLD, _AMBER, _DIM
+    try:
+        v = viewer.Viewer(load_results(), settings_key)
+        for _ in range(4):  # select a release mid-chart so the cursor shows
+            v.handle(curses.KEY_LEFT)
+        frames = []
+        for tab in "13":
+            v.handle(ord(tab))
+            screen = _Screen([], rows=VIEWER_ROWS)
+            v.draw(screen)
+            frames.append(screen.frames[-1])
+    finally:
+        tui.Theme.accent, tui.Theme.focus, tui.Theme.amber, tui.Theme.dim = saved
+    _terminal_image(out, [("python3 cps_history.py view", frames[0]), ("python3 cps_history.py view · metrics", frames[1])])
+
+
+def _terminal_image(out: Path, windows: list[tuple[str, list]]) -> None:
+    """Stacked terminal windows (title, recorded grid) as one PNG with a transparent background."""
+    body = "".join(
+        f'<div class="win"><div class="bar"><i></i><i></i><i></i><span>{html.escape(title)}</span></div>'
         f"<pre>{_frame_html(grid)}</pre></div>"
+        for title, grid in windows
     )
     page = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 body {{ margin: 0; padding: 18px; background: transparent; }}
@@ -140,17 +170,15 @@ body, pre {{ font: 14px/1.3 "DejaVu Sans Mono", "JetBrains Mono", monospace; }}
 .bar i {{ width: 11px; height: 11px; border-radius: 50%; background: #3a424b; display: inline-block; }}
 .bar span {{ margin-left: 8px; }}
 pre {{ margin: 0; padding: 4px 14px 10px; }}
-</style></head><body>
-<div class="stack">
-{window("python3 cps_history.py", points.frames[-1])}
-{window("python3 cps_history.py · after calibration", size.frames[-1])}
-</div>
-</body></html>"""
+</style></head><body><div class="stack">{body}</div></body></html>"""
+    rows = sum(len(grid) for _, grid in windows)
+    # Each row is 14px × 1.3; each window adds a title bar, padding and the gap.
+    height = round(rows * 14 * 1.3) + len(windows) * 66 + 36
+    width = round(TERMINAL_COLS * 8.43) + 64  # DejaVu Sans Mono is ~0.6em wide
     with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False) as tmp:
         tmp.write(page)
     try:
-        # Two windows of 22 + 14 rows at ~18px, plus title bars, gaps and padding.
-        _capture(Path(tmp.name).as_uri(), out, 980, 790, transparent=True)
+        _capture(Path(tmp.name).as_uri(), out, width, height, transparent=True)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 

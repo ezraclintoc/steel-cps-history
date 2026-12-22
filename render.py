@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from common import PRS_FILE, SITE_DIR, TEMPLATE_FILE, link, load_results, log
+from runner import DEFAULT_SEED, DEFAULT_WINDOW
 from screenshots import page_screenshot
 
 # Secondary metrics, each computed per run then reduced to a median per point. Runs from
@@ -33,8 +34,9 @@ def _pct(before, after):
     return (after / before - 1) * 100 if before and after else None
 
 
-def render(settings_key: str, out_dir: Path = SITE_DIR, screenshots: bool = False) -> None:
-    results = load_results()
+def build_data(settings_key: str, results: dict | None = None) -> dict:
+    """Everything the page and the terminal viewer show, for one settings bucket."""
+    results = load_results() if results is None else results
     meta = json.loads(PRS_FILE.read_text())
     bucket = results["runs"].get(settings_key, {})
     settings = dict(part.split("=", 1) for part in settings_key.split(","))
@@ -66,7 +68,7 @@ def render(settings_key: str, out_dir: Path = SITE_DIR, screenshots: bool = Fals
         prs.append({**pr, "before": before, "after": after, "measured_pct": _pct(before, after),
                     "release": release_of.get(pr["number"])})
 
-    data = {
+    return {
         "settings": settings,
         # Only what the page shows; the OS string stays in results.json.
         "host": {k: v for k, v in results.get("hosts", {}).get(settings_key, {}).items() if k in ("cpu", "threads")},
@@ -77,11 +79,31 @@ def render(settings_key: str, out_dir: Path = SITE_DIR, screenshots: bool = Fals
         "prs": prs,
         "generated": datetime.now(timezone.utc).isoformat(timespec="minutes"),
     }
+
+
+def settings_label(settings_key: str) -> str:
+    """Short name for a settings bucket: the size, plus whatever differs from the defaults."""
+    s = dict(part.split("=", 1) for part in settings_key.split(","))
+    label = f"{s['size']}×{s['size']}"
+    if s.get("world", "default") != "default":
+        label += f" {s['world'].removeprefix('minecraft:')}"
+    if s.get("window") != str(DEFAULT_WINDOW):
+        label += f" window {s['window']}"
+    if s.get("seed") != DEFAULT_SEED:
+        label += f" seed {s['seed']}"
+    return label
+
+
+def render(settings_key: str, out_dir: Path = SITE_DIR, screenshots: bool = False, quiet: bool = False) -> Path:
+    data = build_data(settings_key)
+    releases, commits = data["releases"], data["commits"]
     html = TEMPLATE_FILE.read_text().replace("/*__DATA__*/null", json.dumps(data).replace("</", "<\\/"))
     out_dir.mkdir(parents=True, exist_ok=True)
     page = out_dir / "index.html"
     page.write_text(html)
     measured = sum(1 for p in releases if p["median"] is not None)
-    log(f"wrote {link(page)} ({measured} releases, {len(commits)} PR commits measured)")
+    if not quiet:
+        log(f"wrote {link(page)} ({measured} releases, {len(commits)} PR commits measured)")
     if screenshots:
         page_screenshot(page, out_dir / "screenshot.png")
+    return page

@@ -2,6 +2,7 @@
 """Benchmark SteelMC worldgen chunks/s from vanilla-parity to the latest release.
 
     python3 cps_history.py            # interactive: pick points, calibrate, pick size
+    python3 cps_history.py view       # browse results in the terminal
     python3 cps_history.py render     # rebuild site/index.html from results.json (--example: README sample)
     python3 cps_history.py list       # show releases and PR commits
 
@@ -29,7 +30,8 @@ import screenshots
 import sources
 import tui
 from common import EXAMPLE_DIR, RESULTS_FILE, link, load_results, log, save_results
-from runner import RUN_FORMAT, DEFAULT_SEED, DEFAULT_WINDOW, Settings, calibrate, cooldown_for, run_once
+import viewer
+from runner import BUSY_CORES, DEFAULT_SEED, DEFAULT_WINDOW, RUN_FORMAT, Settings, busy_cores, calibrate, cooldown_for, run_once
 from sources import Point
 
 
@@ -69,6 +71,36 @@ def cmd_list(_args) -> None:
         print(f"  {p.sha[:9]}  {p.date[:10]}  {'cached ' if p.ready else '       '} {p.role}")
 
 
+def done_at(args):
+    """size -> {point id: current-format runs already recorded}, for resume-aware estimates."""
+    runs = load_results().get("runs", {})
+
+    def done(size: int) -> dict[str, int]:
+        bucket = runs.get(Settings(size=size, window=args.window, seed=args.seed, world=args.world).key, {})
+        return {pid: sum(r.get("format", 1) >= RUN_FORMAT for r in rs) for pid, rs in bucket.items()}
+
+    return done
+
+
+def wait_for_idle(max_wait: float) -> float:
+    """Wait up to `max_wait` seconds for other processes to go quiet; returns the cores they use."""
+    busy, top = busy_cores()
+    deadline = time.monotonic() + max_wait
+    warned = False
+    while busy > BUSY_CORES and time.monotonic() < deadline:
+        if not warned:
+            names = ", ".join(f"{n} {c:.1f}" for n, c in top) or "many small processes"
+            log(f"machine busy: {busy:.1f} cores used by others ({names}); waiting up to {tui.duration(max_wait)}")
+            warned = True
+        time.sleep(4)
+        busy, top = busy_cores()
+    if busy > BUSY_CORES:
+        log(f"still {busy:.1f} cores busy; running anyway (the run records it)")
+    elif warned:
+        log("machine idle again")
+    return busy
+
+
 def cmd_run(args) -> None:
     if on_battery() and not args.allow_battery:
         sys.exit("On battery power: results would be throttled. Plug in, or pass --allow-battery.")
@@ -102,12 +134,12 @@ def cmd_run(args) -> None:
         log("calibration: " + ", ".join(f"{a.cps:,.0f} chunks/s" for a in cal.anchors))
         if interactive:
             try:
-                size = tui.choose_size(cal, chosen, pick.runs, builds).size
+                size = tui.choose_size(cal, chosen, pick.runs, builds, done_at(args)).size
             except tui.Cancelled:
                 return
         else:
             fit = cal.largest_size_within(args.budget * 60 - builds * sources.EST_BUILD_SECS, chosen, pick.runs,
-                                          tui.MIN_SIZE, tui.MAX_SIZE)
+                                          tui.MIN_SIZE, tui.MAX_SIZE, done_at(args))
             if fit is None:
                 sys.exit(f"A {args.budget}-minute budget does not fit even {tui.MIN_SIZE}×{tui.MIN_SIZE}.")
             size = fit
@@ -139,8 +171,11 @@ def cmd_run(args) -> None:
         for p in ready:
             if sum(r.get("format", 1) >= RUN_FORMAT for r in bucket.get(p.id, [])) >= pass_no:
                 continue
+            busy = wait_for_idle(args.idle_wait) if args.idle_wait > 0 else None
             try:
                 run = run_once(p, settings, args.tmpfs, args.timeout)
+                if busy is not None:
+                    run["busy_cores"] = round(busy, 2)
             except RuntimeError as err:
                 log(f"run failed for {p.label}: {err}")
                 failed[p.id] = str(err)
@@ -158,6 +193,17 @@ def cmd_run(args) -> None:
             time.sleep(cooldown_for(run["secs"]))
     log(f"benchmarking took {tui.duration(time.monotonic() - started)}; results in {link(RESULTS_FILE)}")
     render.render(settings.key)
+    if interactive and sys.stdout.isatty():
+        viewer.view(settings.key)
+
+
+def cmd_view(args) -> None:
+    results = load_results()
+    if args.size is not None:
+        key = Settings(size=args.size, window=args.window, seed=args.seed, world=args.world).key
+    else:
+        key = Settings(**results["last_settings"]).key if "last_settings" in results else None
+    viewer.view(key)
 
 
 def cmd_render(args) -> None:
@@ -175,13 +221,14 @@ def cmd_render(args) -> None:
         if cal is not None:
             commits = {scope: sources.pr_commits(scope) for scope in sources.PR_SCOPES}
             screenshots.tui_screenshot(EXAMPLE_DIR / "tui.png", sources.releases(), commits, cal)
+        screenshots.viewer_screenshot(EXAMPLE_DIR / "viewer.png", key)
     else:
         render.render(key, screenshots=args.screenshots)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("cmd", nargs="?", default="run", choices=["run", "render", "list"])
+    parser.add_argument("cmd", nargs="?", default="run", choices=["run", "view", "render", "list"])
     parser.add_argument("--points", type=int, help="number of releases (non-interactive)")
     parser.add_argument("--runs", type=int, default=2, help="runs per point; the median is reported")
     parser.add_argument("--prs", nargs="?", const="claimed", default="off", choices=sources.PR_SCOPES,
@@ -194,12 +241,14 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=900, help="seconds before a run is abandoned")
     parser.add_argument("--tmpfs", default="/dev/shm", help="directory for throwaway worlds")
     parser.add_argument("--allow-battery", action="store_true")
+    parser.add_argument("--idle-wait", type=float, default=120,
+                        help="seconds to wait for other processes to go quiet before each run (0: don't wait)")
     parser.add_argument("--screenshots", action="store_true", help="render: also write site/screenshot.png (needs Chrome)")
     parser.add_argument("--example", action="store_true", help="render: write example/ (page, page and TUI screenshots) for the README")
     args = parser.parse_args()
     if args.cmd == "run" and args.points is not None and args.size is None and args.budget is None:
         parser.error("--points needs --size or --budget")
-    {"run": cmd_run, "render": cmd_render, "list": cmd_list}[args.cmd](args)
+    {"run": cmd_run, "view": cmd_view, "render": cmd_render, "list": cmd_list}[args.cmd](args)
 
 
 if __name__ == "__main__":

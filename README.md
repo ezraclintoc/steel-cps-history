@@ -15,12 +15,17 @@ and open it in a browser; it has no external dependencies).
 
 The interactive setup: pick how many releases to measure, then a region size or time budget.
 
+![The results viewer in a terminal: a braille line chart of chunks per second per release, and four small charts of CPU efficiency, cores busy, peak memory and startup time](example/viewer.png)
+
+The results viewer: the same charts and tables as the page, in the terminal.
+
 ## Usage
 
 Requires Linux on x86_64, Python 3.10+ and git. Rust/cargo is only needed for per-PR builds.
 
 ```bash
 python3 cps_history.py          # interactive setup, then benchmark + render
+python3 cps_history.py view     # browse results in the terminal (--size N for another size)
 python3 cps_history.py list     # releases, PR commits, cache state
 python3 cps_history.py render   # rebuild site/index.html from results.json
 python3 cps_history.py render --example   # refresh example/ and both README images
@@ -35,6 +40,10 @@ The interactive flow:
 2. **Calibration**: the oldest and latest selected releases run once at 33×33 (a few seconds).
 3. **Size**: pick a region size, or a time budget and get the largest size that fits. The
    default is the largest size that finishes in about a minute (never below 33×33).
+
+An interactive run ends in the results viewer. Its tabs are Overview, Steps, Metrics,
+Releases and PRs (keys `1`–`5` or Tab). `←→` moves the selected release, `↑↓` scrolls, `s`
+switches between sizes you've measured, `o` opens the web page in your browser, `q` quits.
 
 Non-interactive: `--points 5 --runs 2 --size 51`, or `--points 21 --budget 30 --prs claimed`.
 
@@ -57,6 +66,9 @@ Your results go to `results.json` and `site/index.html`, both gitignored. Images
   under the main one. Runs from before CPU and memory were recorded are kept for chunks/s
   but don't count toward resuming, so the next run tops them up.
 - `results.json` is keyed by settings, so runs at different sizes sit side by side.
+- Before each run it samples what other processes use for a second. Above 1.5 cores (a
+  compile, a game) it names the busiest ones and waits up to `--idle-wait` seconds (default
+  120, `0` to skip), then runs anyway and records how busy the machine was.
 - A run that doesn't finish within `--timeout` (default 900 s) is killed and recorded as failed.
 - Refuses to run on battery unless `--allow-battery` is given.
 
